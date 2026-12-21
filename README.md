@@ -182,13 +182,21 @@ El 17,8% sin número son paradas en glorietas, puentes, avenidas sin portales o 
 ### Desde GitHub Container Registry (más rápido)
 
 ```bash
-docker pull ghcr.io/686f6c61/api-tussam:main
+docker pull ghcr.io/686f6c61/api-tussam:latest
 export SYNC_API_KEY=$(openssl rand -hex 32)
 docker run -d -p 8081:8080 \
   -e SYNC_API_KEY="$SYNC_API_KEY" \
-  -v $(pwd)/data:/app/data \
-  ghcr.io/686f6c61/api-tussam:main
+  -v tussam-data:/app/data \
+  ghcr.io/686f6c61/api-tussam:latest
 ```
+
+El volumen con nombre `tussam-data` se inicializa con la base de datos incluida en la imagen. Si en su lugar montas una carpeta vacía del host, esta oculta esos datos y la API arranca sin paradas (`"status": "no_data"`).
+
+| Etiqueta | Contenido |
+|----------|-----------|
+| `latest` | Última versión publicada (etiqueta de Git `v*`) |
+| `2.1.0`, `2.1` | Versión concreta |
+| `main` | Rama principal, reconstruida cada semana con los parches de seguridad de la imagen base |
 
 ### Con Docker Compose (recomendado para desarrollo)
 
@@ -329,13 +337,13 @@ La API **no** hace geocodificación en caliente durante las peticiones. Las dire
 
 ### Scheduler semanal
 
-El scheduler integrado ejecuta la sincronización cada domingo a las 04:00 UTC. Configurable por variables de entorno:
+El scheduler integrado ejecuta la sincronización cada domingo a las 11:00 UTC. Configurable por variables de entorno:
 
 ```bash
 # En docker-compose.yml
 SYNC_ENABLED=true   # Activar/desactivar
 SYNC_DAY=sun        # Día de la semana
-SYNC_HOUR=4         # Hora UTC
+SYNC_HOUR=11        # Hora UTC
 SYNC_MINUTE=0       # Minuto
 ```
 
@@ -352,7 +360,7 @@ La API aplica dos cubos de rate limiting **de forma conjunta**, no como alternat
 
 Las cabeceras `X-RateLimit-Remaining`, `X-RateLimit-Limit` y `X-RateLimit-Reset` se incluyen en cada respuesta (reportan el cubo más restrictivo). Cuando se alcanza el límite, la API responde `429 Too Many Requests` con `Retry-After`. El endpoint `/health` está exento.
 
-**Detrás de un proxy:** el contenedor arranca uvicorn con `--proxy-headers`, y la variable `TRUSTED_PROXY_IPS` controla desde qué IPs se acepta `X-Forwarded-For` para derivar la IP real del cliente. Sin configurarla, se limita por la IP de conexión directa. Este limitador es local al proceso: despliega con un solo worker y escala por réplicas; para un límite global real, externaliza el estado (Redis) o aplica límites también en el proxy o CDN.
+**Detrás de un proxy:** el contenedor arranca uvicorn con `--proxy-headers`, y la variable `TRUSTED_PROXY_IPS` controla desde qué IPs se acepta `X-Forwarded-For` para derivar la IP real del cliente. Si hay varios proxies encadenados, decláralos todos: se toma la primera IP desde la derecha que no sea de confianza, porque lo que queda a su izquierda puede haberlo escrito el propio cliente. Sin configurarla, se limita por la IP de conexión directa. Este limitador es local al proceso: despliega con un solo worker y escala por réplicas; para un límite global real, externaliza el estado (Redis) o aplica límites también en el proxy o CDN.
 
 ---
 
@@ -395,6 +403,7 @@ curl -X POST http://localhost:8081/sync/all -H "X-API-Key: $SYNC_API_KEY"
 | `SYNC_DAY` | `sun` | Día de la semana para sync |
 | `SYNC_HOUR` | `11` | Hora UTC para sync (mediodía, con la red en servicio) |
 | `SYNC_MINUTE` | `0` | Minuto para sync |
+| `LOG_LEVEL` | `INFO` | Nivel de log de la aplicación (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 
 ---
 
@@ -419,11 +428,13 @@ TUSSAM/
 │   ├── test_main.py          # Tests de endpoints
 │   ├── test_tussam_service.py # Tests del servicio
 │   ├── test_scheduler.py     # Tests del scheduler
+│   ├── test_regresiones.py   # Regresiones de la auditoría 2.1.0
 │   └── test_e2e.py           # Tests end-to-end (requieren red)
 ├── data/                     # Base de datos SQLite (incluida en repo)
 ├── docker-compose.yml
 ├── Dockerfile
 ├── pyproject.toml
+├── uv.lock                   # Versiones exactas de las dependencias
 ├── LICENSE
 ├── CHANGELOG.md
 └── README.md
@@ -439,12 +450,12 @@ TUSSAM/
 
 | Componente | Tecnología | Justificación |
 |------------|-----------|---------------|
-| Framework web | FastAPI 0.109+ | Async nativo, validación automática, OpenAPI, alto rendimiento |
+| Framework web | FastAPI 0.168+ | Async nativo, validación automática, OpenAPI, alto rendimiento |
 | Base de datos | SQLite + aiosqlite | Sin servidor, un solo archivo, perfecto para ~1000 registros |
-| Cliente HTTP | httpx 0.26+ | Async, soporte HTTP/2, timeouts configurables |
+| Cliente HTTP | httpx 0.29+ | Async, soporte HTTP/2, timeouts configurables |
 | Servidor | Uvicorn | Servidor ASGI de alto rendimiento |
-| Scheduler | APScheduler 3.10+ | Programación de tareas async |
-| Contenedor | Docker + Python 3.11-slim | Imagen ligera (~150 MB), fácil despliegue |
+| Scheduler | APScheduler 3.11+ | Programación de tareas async |
+| Contenedor | Docker + Python 3.14-slim | Imagen multietapa para amd64 y arm64, sin pip ni herramientas de construcción |
 | Tests | pytest + pytest-asyncio | Testing async, fixtures, cobertura |
 
 ---
@@ -452,11 +463,14 @@ TUSSAM/
 ## Tests
 
 ```bash
-# Ejecutar todos los tests (excepto E2E que requieren API real)
-pytest tests/ --ignore=tests/test_e2e.py --ignore=tests/test_scheduler.py
+# Instalar las versiones exactas de uv.lock
+uv sync --extra dev
 
-# Con cobertura
-pytest tests/ --ignore=tests/test_e2e.py --ignore=tests/test_scheduler.py --cov=app
+# Todas las pruebas, salvo las E2E, que consultan la API real
+uv run pytest tests/ --ignore=tests/test_e2e.py
+
+# E2E (requieren conexión a internet)
+uv run pytest tests/test_e2e.py
 ```
 
 97 tests unitarios cubren:

@@ -6,6 +6,38 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) y el v
 
 ---
 
+## [2.1.0] - Sin publicar
+
+Auditoría de seguridad, fiabilidad y cadena de suministro. No hay cambios incompatibles: las diferencias en las respuestas corrigen desviaciones respecto a lo ya documentado en `docs/API.md`.
+
+### Seguridad
+
+- **Límite por IP eludible tras un proxy**: se tomaba el primer valor de `X-Forwarded-For`, que escribe el propio cliente. Ahora se toma la primera IP desde la derecha que no sea un proxy de confianza.
+- **Memoria acotada**: los locks por parada se liberan al dejar de usarse y los cubos de rate limiting respetan su tope también cuando todos están activos.
+- **`X-API-Key` con caracteres no ASCII** devolvía `500`; ahora `403`.
+- **Imagen**: Python 3.14, construcción multietapa sin `pip` ni `setuptools`, código propiedad de root y dependencias instaladas desde `uv.lock` con hashes. Compose añade sistema de solo lectura y elimina capacidades.
+- **CI**: acciones fijadas por SHA, análisis con Trivy que bloquea la publicación, SBOM y procedencia, y reconstrucción semanal. Dependabot vigila dependencias, acciones e imagen base.
+
+### Corregido
+
+- **Lecturas corruptas durante un sync**: una consulta simultánea podía devolver filas con valores nulos o una red a medio reemplazar.
+- **Transacciones fallidas sin revertir**: la siguiente escritura las confirmaba a medias.
+- **`/cercanas?lineas=`** ocultaba buses que no estuvieran entre los diez primeros de la parada.
+- **`/cercanas?sentido=`** descartaba los buses con `sentido` nulo, que deben pasar siempre el filtro.
+- **`/paradas/{codigo}/tiempos`** omitía `sentido` cuando su valor era `null`.
+- **Respuestas malformadas de TUSSAM** provocaban `500`; ahora equivalen a «sin tiempos», y en `/sync/*` devuelven `502`.
+- **`429` sin cabeceras CORS**: el navegador lo mostraba como error de red. Además, los preflight ya no consumen cuota.
+- **`SYNC_DAY` inválido** impedía arrancar la API; ahora solo desactiva el scheduler. `SYNC_ENABLED` acepta los mismos valores que el resto de booleanos.
+- **Hora de las consultas a TUSSAM**: se envía en hora de Sevilla y no en la del contenedor.
+- **Logs de la aplicación**: los de nivel INFO se descartaban. Nueva variable `LOG_LEVEL`.
+- **Publicación de la imagen**: llevaba bloqueada desde agosto de 2026 porque el CI instalaba `ruff` sin fijar versión ni reglas.
+
+### Añadido
+
+- Etiquetas `latest` y soporte `arm64` en la imagen, y `HEALTHCHECK` incluido en ella.
+
+---
+
 ## [2.0.0] - 2026-07-17
 
 Versión mayor: endurecimiento para producción tras una auditoría de seguridad, escalabilidad, arquitectura y fiabilidad, más una web de presentación, documentación y mapa de paradas. Se sube a `2.0.0` (y no a `1.1.0`) porque incluye cambios incompatibles en el contrato de la API y en la licencia.

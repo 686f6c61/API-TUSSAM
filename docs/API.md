@@ -105,7 +105,7 @@ services:
     environment:
       - SYNC_ENABLED=true          # scheduler semanal activo
       - SYNC_DAY=sun               # sincronizar los domingos
-      - SYNC_HOUR=4                # a las 04:00 UTC
+      - SYNC_HOUR=11               # a las 11:00 UTC
       - SYNC_MINUTE=0
       - SYNC_API_KEY=${SYNC_API_KEY:?Define SYNC_API_KEY antes de arrancar}
       - CORS_ORIGINS=${CORS_ORIGINS:-*}
@@ -660,7 +660,7 @@ curl http://localhost:8080/health
   "status": "ok",
   "db": "connected",
   "paradas_en_db": 967,
-  "version": "1.0.4"
+  "version": "2.1.0"
 }
 ```
 
@@ -681,7 +681,7 @@ curl http://localhost:8080/
 ```
 
 ```json
-{"message": "TUSSAM API", "version": "1.0.4", "docs": "/docs"}
+{"message": "TUSSAM API", "version": "2.1.0", "docs": "/docs"}
 ```
 
 ---
@@ -1088,13 +1088,13 @@ if let paradas = result["paradas"] as? [[String: Any]] {
 
 La API incluye un scheduler integrado (APScheduler) que sincroniza datos automaticamente.
 
-**Configuracion por defecto:** cada domingo a las 04:00 UTC.
+**Configuracion por defecto:** cada domingo a las 11:00 UTC.
 
 | Variable | Default | Descripcion |
 |----------|---------|-------------|
 | `SYNC_ENABLED` | `true` | Activar/desactivar el scheduler |
 | `SYNC_DAY` | `sun` | Dia (mon, tue, wed, thu, fri, sat, sun) |
-| `SYNC_HOUR` | `4` | Hora UTC (0-23) |
+| `SYNC_HOUR` | `11` | Hora UTC (0-23) |
 | `SYNC_MINUTE` | `0` | Minuto (0-59) |
 
 El scheduler ejecuta automaticamente:
@@ -1173,7 +1173,7 @@ TUSSAM/
 | `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `0.2` | Pausa entre peticiones de sincronización |
 | `SYNC_ENABLED` | `true` | Activar scheduler de sync semanal |
 | `SYNC_DAY` | `sun` | Dia de sincronizacion |
-| `SYNC_HOUR` | `4` | Hora UTC |
+| `SYNC_HOUR` | `11` | Hora UTC |
 | `SYNC_MINUTE` | `0` | Minuto |
 
 ---
