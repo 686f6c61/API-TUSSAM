@@ -6,6 +6,29 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) y el v
 
 ---
 
+## [2.2.1] - 2026-12-22
+
+Incorpora las líneas nocturnas y completa la documentación. El formato de las respuestas no cambia. La 2.2.0 no llegó a publicarse: sus cambios están aquí.
+
+### Líneas nocturnas
+
+- **La sincronización incluye las líneas A1 a A8.** TUSSAM solo las lista, con sus paradas, si se consulta una hora nocturna, así que cada línea se recorre con una fecha en la que circula. La sincronización completa pasa de 13 a unos 15 minutos.
+- **Catálogo incluido ampliado**: 1.055 paradas (17 nuevas), 58 líneas y 2.369 relaciones parada-línea. Los recorridos diurnos no cambian.
+
+Una instancia en marcha recibirá las líneas nocturnas en su siguiente sincronización semanal, o al lanzar `POST /sync/all`.
+
+### Cambiado
+
+- **Documentación interactiva** (`/docs` y `/openapi.json`): todas las rutas describen su respuesta y sus errores, todos los campos tienen descripción y los endpoints aparecen agrupados y en castellano. Los generadores de clientes ya obtienen los tipos de `/cercanas`.
+- **`docs/API.md`**: ortografía corregida e índice completo.
+
+### Añadido
+
+- **`docs/configuracion.md`**: única tabla de variables de entorno, con una configuración mínima para producción. Sustituye a las tres copias que se habían ido desfasando.
+- **Pruebas de documentación**: fallan si una ruta, un campo o una variable quedan sin documentar, o si hay enlaces rotos.
+
+---
+
 ## [2.1.1] - 2026-12-22
 
 Renovación de los datos incluidos. No hay cambios en el código ni en el contrato de la API.

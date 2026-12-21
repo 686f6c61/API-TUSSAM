@@ -34,7 +34,7 @@ El cupo de TUSSAM se cuenta por IP y lo comparten todos los usuarios de una mism
 
 - La API refresca como máximo **9 paradas distintas por minuto**. Las que ya están en cache no cuentan, sin importar cuántos clientes las pidan.
 - Agotado el cupo, se sirve la última respuesta guardada (hasta 10 minutos, marcada con `stale: true`) o, si no la hay, se indica `unavailable`. Nunca se presenta como «no hay buses».
-- Durante la sincronización semanal, que dura unos 13 minutos, quedan libres 1 o 2 peticiones por minuto para los usuarios.
+- Durante la sincronización semanal, que dura unos 15 minutos, quedan libres 1 o 2 peticiones por minuto para los usuarios.
 
 ---
 
@@ -62,7 +62,7 @@ flowchart TB
     end
 
     subgraph Almacenamiento["Persistencia"]
-        SQLite["SQLite (WAL)\n1.038 paradas\n50 líneas\n2.009 relaciones"]
+        SQLite["SQLite (WAL)\n1.055 paradas\n58 líneas\n2.369 relaciones"]
     end
 
     App --> RL
@@ -92,7 +92,7 @@ sequenceDiagram
     Cliente->>API: GET /cercanas?lat=37.38&lon=-5.99
 
     API->>SQLite: SELECT * FROM paradas
-    SQLite-->>API: 1.038 paradas
+    SQLite-->>API: 1.055 paradas
 
     Note over API: 1. Bounding box (descarta ~85%)
     Note over API: 2. Haversine (30 restantes)
@@ -116,9 +116,9 @@ sequenceDiagram
 
 ---
 
-## Base de Datos
+## Base de datos
 
-El repositorio incluye `data/tussam.db` con el catálogo completo a 22 de diciembre de 2026 (red de un día laborable). Incluye 29 paradas que en esa fecha no tenían ninguna línea en servicio; se conservan porque pueden deberse a desvíos temporales. No necesitas ejecutar ningún sync para empezar; la red cambia con el tiempo y la sincronización semanal la pone al día.
+El repositorio incluye `data/tussam.db` con el catálogo completo a 22 de diciembre de 2026 (red diurna de un día laborable y líneas nocturnas A1 a A8). Incluye 29 paradas que en esa fecha no tenían ninguna línea en servicio; se conservan porque pueden deberse a desvíos temporales. No necesitas ejecutar ningún sync para empezar; la red cambia con el tiempo y la sincronización semanal la pone al día.
 
 ### Esquema
 
@@ -166,22 +166,22 @@ erDiagram
 
 | Tabla | Registros | Descripción |
 |-------|-----------|-------------|
-| `paradas` | 1.038 | Paradas de autobús con dirección geocodificada |
-| `lineas` | 50 | Líneas de TUSSAM con nombre y color |
-| `paradas_lineas` | 2.009 | Relación N:M (qué líneas paran en cada parada) |
+| `paradas` | 1.055 | Paradas de autobús con dirección geocodificada |
+| `lineas` | 58 | Líneas de TUSSAM con nombre y color |
+| `paradas_lineas` | 2.369 | Relación N:M (qué líneas paran en cada parada) |
 | `tiempos_cache` | efímero | Cache de tiempos de llegada (TTL: 1 min) |
 
 ### Cobertura de direcciones
 
 | Campo | Paradas cubiertas | Porcentaje |
 |-------|------------------|------------|
-| `calle` | 1.038/1.038 | 100% |
-| `numero` | 812/1.038 | 78,2% |
-| `codigo_postal` | 1.038/1.038 | 100% |
-| `municipio` | 1.038/1.038 | 100% |
-| `direccion_completa` | 1.038/1.038 | 100% |
+| `calle` | 1.055/1.055 | 100% |
+| `numero` | 814/1.055 | 77,2% |
+| `codigo_postal` | 1.055/1.055 | 100% |
+| `municipio` | 1.055/1.055 | 100% |
+| `direccion_completa` | 1.055/1.055 | 100% |
 
-El 21,8% sin número son paradas en glorietas, puentes, avenidas sin portales o estaciones (ej: «Prado San Sebastián», «Aeropuerto de Sevilla»). Estas tienen `numero = "s/n"`.
+El 22,8% sin número son paradas en glorietas, puentes, avenidas sin portales o estaciones (ej: «Prado San Sebastián», «Aeropuerto de Sevilla»). Estas tienen `numero = "s/n"`.
 
 ---
 
@@ -203,7 +203,7 @@ El volumen con nombre `tussam-data` se inicializa con la base de datos incluida 
 | Etiqueta | Contenido |
 |----------|-----------|
 | `latest` | Última versión publicada (etiqueta de Git `v*`) |
-| `2.1.1`, `2.1` | Versión concreta |
+| `2.2.1`, `2.2` | Versión concreta |
 | `main` | Rama principal, reconstruida cada semana con los parches de seguridad de la imagen base |
 
 ### Con Docker Compose (recomendado para desarrollo)
@@ -215,7 +215,7 @@ export SYNC_API_KEY=$(openssl rand -hex 32)
 docker compose up -d
 ```
 
-La API estará en `http://localhost:8081`. La base de datos con 1.038 paradas viene incluida en el repositorio y se monta como volumen.
+La API estará en `http://localhost:8081`. La base de datos con 1.055 paradas viene incluida en el repositorio y se monta como volumen.
 
 ### Con Python (desarrollo)
 
@@ -292,7 +292,7 @@ curl "http://localhost:8081/cercanas?lat=37.3891&lon=-5.9845&max_paradas=2"
 | POST | `/sync/lineas` | API Key | Sincronizar líneas |
 | POST | `/sync/paradas-lineas` | API Key | Sincronizar qué líneas paran en cada parada |
 | POST | `/sync/direcciones` | API Key | Geocodificar paradas sin dirección |
-| POST | `/sync/all` | API Key | Paradas, líneas y relaciones (unos 13 minutos) |
+| POST | `/sync/all` | API Key | Paradas, líneas y relaciones (unos 15 minutos) |
 
 Para clientes móviles, webs o integraciones, el flujo recomendado es usar `/cercanas` cuando se parte de coordenadas. Si el cliente ya conoce el código de una parada, `/paradas/{codigo}/tiempos` mantiene un contrato estable: cuando TUSSAM no responde, devuelve `200` con `tiempos: []` y `upstream_status: "unavailable"` en lugar de propagar un `503`. Si el código no está en el catálogo, responde `404`.
 
@@ -330,18 +330,18 @@ Esto devuelve solo las paradas cuya orientación desde el usuario difiere en 45�
 
 ---
 
-## Sincronización y Geocodificación
+## Sincronización y geocodificación
 
 ### Sincronización inicial
 
-La base de datos incluida ya tiene 1.038 paradas, 50 líneas y sus relaciones. Si necesitas refrescar los datos:
+La base de datos incluida ya tiene 1.055 paradas, 58 líneas y sus relaciones. Si necesitas refrescar los datos:
 
 ```bash
 # Sincronizar paradas, líneas y relaciones desde la API de TUSSAM
 curl -X POST http://localhost:8081/sync/all -H "X-API-Key: $SYNC_API_KEY"
 ```
 
-La petición tarda unos 13 minutos en responder, porque respeta el límite de TUSSAM. Si hay un proxy delante, amplía su tiempo de espera o lánzala desde la propia máquina. Hazlo en horario de servicio: TUSSAM solo lista las líneas activas en ese momento.
+La petición tarda unos 15 minutos en responder, porque respeta el límite de TUSSAM. Si hay un proxy delante, amplía su tiempo de espera o lánzala desde la propia máquina. Hazlo en horario de servicio: TUSSAM solo lista las líneas activas en ese momento. Las nocturnas (A1 a A8) se consultan aparte y se incluyen siempre.
 
 ### Geocodificación de direcciones
 
@@ -369,7 +369,7 @@ SYNC_MINUTE=0       # Minuto
 
 ---
 
-## Rate Limiting
+## Límites de peticiones
 
 La API aplica dos cubos de rate limiting **de forma conjunta**, no como alternativa. Cada petición se contabiliza en el cubo de su IP y, si trae un `X-Device-ID` válido, también en el de ese dispositivo. Se responde `429` si **cualquiera** de los dos supera su límite, de modo que el identificador de dispositivo (que elige el cliente) nunca sirve para saltarse el techo por IP:
 
@@ -402,33 +402,13 @@ curl -X POST http://localhost:8081/sync/all -H "X-API-Key: $SYNC_API_KEY"
 
 ---
 
-## Variables de Entorno
+## Variables de entorno
 
-| Variable | Default | Descripción |
-|----------|---------|-------------|
-| `APP_ENV` | `development` | Entorno de ejecución (`production` aplica defaults más restrictivos) |
-| `SYNC_API_KEY` | *(requerida)* | Clave para endpoints de sync |
-| `ALLOW_UNAUTHENTICATED_SYNC` | `false` | Permite sync sin API key solo para desarrollo local explícito |
-| `ENABLE_DOCS` | `true` en dev, `false` en prod | Habilitar `/docs`, `/redoc` y `/openapi.json` |
-| `CORS_ORIGINS` | `*` en dev, vacío en prod | Orígenes CORS separados por coma |
-| `ALLOWED_HOSTS` | vacío | Hosts permitidos separados por coma (localhost se añade siempre) |
-| `TRUSTED_PROXY_IPS` | vacío | IPs de proxy de las que se acepta `X-Forwarded-For` para el rate limiting |
-| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | IPs de las que uvicorn confía en las cabeceras `X-Forwarded-*` |
-| `TIEMPOS_CACHE_TTL_SECONDS` | `60` | TTL de cache fresca para tiempos de llegada |
-| `TIEMPOS_STALE_TTL_SECONDS` | `600` | Tiempo máximo para devolver cache antigua si TUSSAM falla |
-| `TUSSAM_MAX_CONCURRENT_REQUESTS` | `4` | Límite de concurrencia saliente hacia TUSSAM |
-| `TUSSAM_MAX_REQUESTS_PER_MINUTE` | `9` | Peticiones a TUSSAM por minuto, sumando usuarios y sync. TUSSAM bloquea la IP 10 minutos si se superan unas 10 |
-| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `8.0` | Pausa entre peticiones de sincronización a TUSSAM |
-| `SYNC_MIN_COMPLETENESS_RATIO` | `0.8` | Proporción mínima del catálogo actual que un sync debe recuperar para reemplazarlo (protege frente a sincronizaciones en franjas de baja actividad) |
-| `SYNC_ENABLED` | `true` | Activar scheduler semanal |
-| `SYNC_DAY` | `sun` | Día de la semana para sync |
-| `SYNC_HOUR` | `11` | Hora UTC para sync (mediodía, con la red en servicio) |
-| `SYNC_MINUTE` | `0` | Minuto para sync |
-| `LOG_LEVEL` | `INFO` | Nivel de log de la aplicación (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+La API arranca sin configurar nada. Para producción hay que definir al menos `APP_ENV`, `SYNC_API_KEY` y `CORS_ORIGINS`. La tabla completa está en [docs/configuracion.md](docs/configuracion.md).
 
 ---
 
-## Estructura del Proyecto
+## Estructura del proyecto
 
 ```
 TUSSAM/
@@ -441,6 +421,7 @@ TUSSAM/
 │   └── services/
 │       └── tussam.py        # Cliente HTTP para API TUSSAM y Nominatim
 ├── docs/
+│   ├── configuracion.md     # Variables de entorno
 │   ├── API.md               # Documentación completa de la API
 │   └── docker.md            # Guía de despliegue con Docker
 ├── tests/

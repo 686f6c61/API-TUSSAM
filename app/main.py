@@ -6,7 +6,7 @@ Puntos de entrada (endpoints) de la API.
 Expone los servicios de TUSSAM a través de HTTP.
 
 Autor: 686f6c61 (https://github.com/686f6c61)
-Versión: 2.1.1
+Versión: 2.2.1
 Licencia: PolyForm Noncommercial 1.0.0 (uso no comercial)
 """
 
@@ -36,7 +36,7 @@ from app.services.tussam import tussam_service
 
 logger = logging.getLogger("tussam.api")
 
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.2.1"
 DEFAULT_SYNC_API_KEY = "cambia-esta-clave"
 
 
@@ -60,64 +60,215 @@ MAX_TIEMPOS_PARADA = 10
 
 
 class ParadaOut(BaseModel):
-    codigo: str
-    nombre: str
-    latitud: float
-    longitud: float
-    calle: str | None = None
-    numero: str | None = None
-    codigo_postal: str | None = None
-    municipio: str | None = None
-    provincia: str | None = None
-    comunidad_autonoma: str | None = None
-    direccion_completa: str | None = None
-    updated_at: str | None = None
+    """Parada de autobús con su dirección postal."""
+
+    codigo: str = Field(description="Código de la parada, el mismo que figura en el poste", examples=["43"])
+    nombre: str = Field(description="Nombre oficial de la parada")
+    latitud: float = Field(description="Latitud en grados decimales (WGS84)")
+    longitud: float = Field(description="Longitud en grados decimales (WGS84)")
+    calle: str | None = Field(None, description="Vía, obtenida por geocodificación inversa")
+    numero: str | None = Field(None, description="Número del portal más próximo, o `s/n`")
+    codigo_postal: str | None = Field(None, description="Código postal")
+    municipio: str | None = Field(None, description="Municipio")
+    provincia: str | None = Field(None, description="Provincia")
+    comunidad_autonoma: str | None = Field(None, description="Comunidad autónoma")
+    direccion_completa: str | None = Field(None, description="Vía y número en un solo texto")
+    updated_at: str | None = Field(None, description="Última actualización de la parada (UTC)")
 
 
 class ParadaCercanaOut(ParadaOut):
-    distancia: int
-    bearing: int | None = None
-    bearing_diff: int | None = None
+    """Parada con su posición relativa al punto consultado."""
+
+    distancia: int = Field(description="Metros en línea recta hasta el punto consultado")
+    bearing: int | None = Field(None, description="Rumbo hacia la parada (0-360°), si se envió `bearing`")
+    bearing_diff: int | None = Field(None, description="Diferencia con el rumbo del usuario, en grados")
 
 
 class ParadaLineaOut(ParadaOut):
-    sentido: int
-    orden: int
+    """Parada dentro del recorrido de una línea."""
+
+    sentido: int = Field(description="1 = ida, 2 = vuelta")
+    orden: int = Field(description="Posición en el recorrido, empezando en 0")
 
 
 class LineaOut(BaseModel):
-    numero: str
-    nombre: str
-    color: str
-    sublinea: int | None = None
-    hora_inicio_ida: str | None = None
-    hora_fin_ida: str | None = None
-    hora_inicio_vuelta: str | None = None
-    hora_fin_vuelta: str | None = None
-    updated_at: str | None = None
+    """Línea de autobús con su horario."""
+
+    numero: str = Field(description="Identificador público de la línea", examples=["C4"])
+    nombre: str = Field(description="Nombre oficial, normalmente sus dos cabeceras")
+    color: str = Field(description="Color corporativo en hexadecimal", examples=["#008431"])
+    sublinea: int | None = Field(None, description="Identificador interno de TUSSAM")
+    hora_inicio_ida: str | None = Field(None, description="Primera salida de ida (HH:MM)")
+    hora_fin_ida: str | None = Field(None, description="Última salida de ida (HH:MM)")
+    hora_inicio_vuelta: str | None = Field(None, description="Primera salida de vuelta (HH:MM)")
+    hora_fin_vuelta: str | None = Field(None, description="Última salida de vuelta (HH:MM)")
+    updated_at: str | None = Field(None, description="Última actualización de la línea (UTC)")
 
 
 class TiempoOut(BaseModel):
-    linea: str
-    color: str
-    tiempo_minutos: int
-    destino: str
-    distancia_metros: int | None = None
-    vehiculo: str | int | None = None
-    atributos: list = Field(default_factory=list)
-    sentido: int | None = None
+    """Estimación de llegada de un autobús."""
+
+    linea: str = Field(description="Línea del autobús", examples=["C4"])
+    color: str = Field(description="Color de la línea en hexadecimal")
+    tiempo_minutos: int = Field(
+        description="Minutos hasta la llegada. Puede ser negativo si el autobús ya está en la parada"
+    )
+    destino: str = Field(description="Destino que muestra el autobús")
+    distancia_metros: int | None = Field(None, description="Distancia del autobús a la parada")
+    vehiculo: str | int | None = Field(None, description="Identificador del autobús")
+    atributos: list = Field(
+        default_factory=list, description="Avisos del viaje, como `viaje_incompleto`. Admite valores nuevos"
+    )
+    sentido: int | None = Field(
+        None, description="1 = ida, 2 = vuelta, `null` si la línea pasa por la parada en ambos sentidos"
+    )
 
 
 class TiemposParadaOut(BaseModel):
-    parada: str
-    nombre: str
-    latitud: float | None = None
-    longitud: float | None = None
-    tiempos: list[TiempoOut]
-    stale: bool | None = None
-    cached_at: str | None = None
-    upstream_status: str | None = None
-    upstream_detail: str | None = None
+    """Próximas llegadas a una parada y estado de la consulta a TUSSAM."""
+
+    parada: str = Field(description="Código de la parada")
+    nombre: str = Field(description="Nombre de la parada")
+    latitud: float | None = Field(None, description="Latitud en grados decimales")
+    longitud: float | None = Field(None, description="Longitud en grados decimales")
+    tiempos: list[TiempoOut] = Field(description="Hasta 10 llegadas, de la más próxima a la más lejana")
+    stale: bool | None = Field(None, description="Presente y `true` si son datos antiguos porque TUSSAM no responde")
+    cached_at: str | None = Field(None, description="Momento de la consulta original, si `stale` es `true`")
+    upstream_status: str | None = Field(
+        None, description="`unavailable` si no se pudo consultar TUSSAM: la lista vacía no significa «sin autobuses»"
+    )
+    upstream_detail: str | None = Field(None, description="Explicación para mostrar al usuario")
+
+
+# Los modelos siguientes solo documentan la respuesta en OpenAPI: sus endpoints
+# construyen el diccionario directamente y no pasan por validación de salida.
+
+
+class ErrorOut(BaseModel):
+    """Formato común de los errores."""
+
+    detail: str = Field(description="Motivo del error")
+
+
+class InfoOut(BaseModel):
+    """Información básica de la API."""
+
+    message: str = Field(description="Nombre de la API")
+    version: str = Field(description="Versión en ejecución")
+    docs: str | None = Field(description="Ruta de la documentación interactiva, o `null` si está desactivada")
+
+
+class HealthOut(BaseModel):
+    """Estado de la instancia."""
+
+    status: str = Field(description="`ok`, o `no_data` si la base de datos está vacía")
+    db: str = Field(description="Estado de la base de datos")
+    paradas_en_db: int = Field(description="Paradas en el catálogo")
+    version: str = Field(description="Versión en ejecución")
+
+
+class UbicacionOut(BaseModel):
+    """Punto consultado."""
+
+    lat: float = Field(description="Latitud recibida")
+    lon: float = Field(description="Longitud recibida")
+    bearing: float | None = Field(description="Rumbo recibido, o `null`")
+
+
+class ParadaConTiemposOut(BaseModel):
+    """Parada cercana con sus próximas llegadas."""
+
+    codigo: str = Field(description="Código de la parada")
+    nombre: str = Field(description="Nombre oficial de la parada")
+    latitud: float = Field(description="Latitud en grados decimales")
+    longitud: float = Field(description="Longitud en grados decimales")
+    distancia: int = Field(description="Metros en línea recta hasta el punto consultado")
+    bearing: int | None = Field(description="Rumbo hacia la parada, si se envió `bearing`")
+    bearing_diff: int | None = Field(description="Diferencia con el rumbo del usuario, en grados")
+    calle: str = Field(description="Vía, o cadena vacía si se desconoce")
+    numero: str = Field(description="Número del portal, o cadena vacía")
+    codigo_postal: str | None = Field(description="Código postal")
+    municipio: str | None = Field(description="Municipio")
+    direccion_completa: str = Field(description="Vía y número en un solo texto")
+    tiempos_status: str = Field(
+        description="`ok` (una lista vacía significa que no vienen autobuses), `unavailable` o `error`"
+    )
+    tiempos: list[TiempoOut] = Field(description="Hasta 5 llegadas que cumplen los filtros")
+    stale: bool | None = Field(None, description="Presente y `true` si son datos antiguos")
+    cached_at: str | None = Field(None, description="Momento de la consulta original, si `stale` es `true`")
+    mapa_url: str | None = Field(None, description="Enlace a OpenStreetMap, si se pidió `incluir_mapa`")
+
+
+class CercanasOut(BaseModel):
+    """Respuesta de `/cercanas` con `formato=json`."""
+
+    ubicacion: UbicacionOut = Field(description="Punto consultado")
+    paradas: list[ParadaConTiemposOut] = Field(
+        description="Paradas ordenadas por distancia o, si se envió `bearing`, por diferencia de rumbo"
+    )
+
+
+class GeoJSONOut(BaseModel):
+    """Respuesta de `/cercanas` con `formato=geojson` (RFC 7946)."""
+
+    type: str = Field(description="Siempre `FeatureCollection`")
+    features: list[dict] = Field(
+        description="Un punto por parada, con `codigo`, `nombre`, `distancia`, `tiempos` y `tiempos_status`"
+    )
+
+
+class SyncOut(BaseModel):
+    """Resultado de sincronizar un único conjunto de datos."""
+
+    message: str = Field(description="Resumen de lo sincronizado")
+
+
+class SyncAllOut(BaseModel):
+    """Resultado por fase: número de elementos o, si falló, `error: motivo`."""
+
+    message: str = Field(description="`Sincronización completa` o `Sincronización parcial`")
+    paradas: int | str = Field(description="Paradas sincronizadas o motivo del error")
+    lineas: int | str = Field(description="Líneas sincronizadas o motivo del error")
+    paradas_lineas: int | str = Field(description="Relaciones sincronizadas o motivo del error")
+
+
+class SyncDireccionesOut(SyncOut):
+    """Resultado de la geocodificación."""
+
+    total: int = Field(description="Paradas sin dirección que se han procesado")
+    ok: int = Field(description="Paradas con dirección encontrada")
+    errors: int = Field(description="Paradas que siguen sin dirección")
+
+
+ERRORES = {
+    400: "Parámetro fuera de rango o formato no admitido",
+    403: "`X-API-Key` ausente o incorrecta",
+    404: "La parada no está en el catálogo",
+    409: "Ya hay una sincronización en curso",
+    429: "Límite de peticiones superado. `Retry-After` indica los segundos de espera",
+    500: "Error interno inesperado",
+    502: "TUSSAM no responde, ha limitado la IP o ha devuelto datos incompletos. El catálogo no cambia",
+    503: "Servicio no disponible: base de datos inaccesible o `SYNC_API_KEY` sin configurar",
+}
+
+
+def _respuestas(*codigos: int, ok: object = None) -> dict[int | str, dict]:
+    """Construye el parámetro ``responses`` de un endpoint para OpenAPI.
+
+    Args:
+        codigos: Códigos de error que puede devolver, tomados de ``ERRORES``.
+        ok: Modelo de la respuesta 200, si el endpoint no usa ``response_model``.
+
+    Returns:
+        Diccionario listo para el decorador de la ruta.
+    """
+    respuestas: dict[int | str, dict] = {
+        codigo: {"model": ErrorOut, "description": ERRORES[codigo]} for codigo in codigos
+    }
+    if ok is not None:
+        respuestas[200] = {"model": ok, "description": "Respuesta correcta"}
+    return respuestas
+
 
 # --- Autenticación para endpoints de sync ---
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -389,12 +540,44 @@ async def lifespan(app: FastAPI):
     await database.close_db()
 
 
+API_DESCRIPTION = """
+API no oficial que facilita los datos públicos de TUSSAM a apps, webs e integraciones.
+
+**Por dónde empezar:** usa `/cercanas` si partes de unas coordenadas y
+`/paradas/{codigo}/tiempos` si ya conoces la parada.
+
+**Sin datos no es lo mismo que sin autobuses.** Si TUSSAM no responde, la API contesta `200`
+e indica `unavailable` en `tiempos_status` o `upstream_status`. Compruébalo antes de mostrar
+que no viene ninguno.
+
+**Límites:** 300 peticiones por minuto y por IP y, si envías `X-Device-ID`, 60 por dispositivo.
+TUSSAM solo permite refrescar unas 9 paradas distintas por minuto entre todos los usuarios;
+el resto se sirve desde la cache.
+"""
+
+OPENAPI_TAGS = [
+    {"name": "Tiempos", "description": "Llegadas en tiempo real."},
+    {"name": "Paradas", "description": "Catálogo de paradas."},
+    {"name": "Líneas", "description": "Catálogo de líneas y recorridos."},
+    {"name": "Estado", "description": "Información y salud del servicio."},
+    {
+        "name": "Sincronización",
+        "description": "Actualización del catálogo desde TUSSAM. Requiere `X-API-Key`.",
+    },
+]
+
 docs_enabled = env_bool("ENABLE_DOCS", default=not IS_PRODUCTION)
 
 app = FastAPI(
     title="TUSSAM API",
-    description="API para obtener horarios y paradas de TUSSAM (Sevilla)",
+    summary="Paradas, líneas y tiempos de llegada de los autobuses de Sevilla",
+    description=API_DESCRIPTION,
     version=APP_VERSION,
+    openapi_tags=OPENAPI_TAGS,
+    license_info={
+        "name": "PolyForm Noncommercial 1.0.0",
+        "url": "https://polyformproject.org/licenses/noncommercial/1.0.0",
+    },
     docs_url="/docs" if docs_enabled else None,
     redoc_url="/redoc" if docs_enabled else None,
     openapi_url="/openapi.json" if docs_enabled else None,
@@ -428,18 +611,28 @@ app.add_middleware(
 app.add_middleware(SecurityHeadersMiddleware)
 
 
-@app.get("/")
+@app.get(
+    "/",
+    tags=["Estado"],
+    summary="Información de la API",
+    responses=_respuestas(429, ok=InfoOut),
+)
 async def root():
     """Página principal con información básica."""
     return {"message": "TUSSAM API", "version": APP_VERSION, "docs": app.docs_url}
 
 
-@app.get("/health")
+@app.get(
+    "/health",
+    tags=["Estado"],
+    summary="Estado del servicio",
+    responses=_respuestas(503, ok=HealthOut),
+)
 async def health():
     """Health check para Docker y balanceadores. Verifica DB y estado general.
 
     Devuelve 503 si la base de datos no responde. Si responde pero está vacía
-    (despliegue nuevo sin sync inicial), responde 200 con estado ``no_data``: el
+    (despliegue nuevo sin sync inicial), responde 200 con estado `no_data`: el
     contenedor debe seguir vivo para poder lanzar ese primer sync.
     """
     db_ok = await database.db_health()
@@ -460,18 +653,25 @@ async def health():
     }
 
 
-@app.get("/paradas", response_model=list[ParadaOut])
+@app.get(
+    "/paradas",
+    response_model=list[ParadaOut],
+    tags=["Paradas"],
+    summary="Todas las paradas",
+    responses=_respuestas(429),
+)
 async def get_all_paradas():
-    """
-    Obtiene todas las paradas de TUSSAM.
-
-    Returns:
-        Lista de todas las paradas con código, nombre y coordenadas.
-    """
+    """Obtiene todas las paradas de TUSSAM."""
     return await tussam_service.get_all_paradas()
 
 
-@app.get("/paradas/cercanas", response_model=list[ParadaCercanaOut])
+@app.get(
+    "/paradas/cercanas",
+    response_model=list[ParadaCercanaOut],
+    tags=["Paradas"],
+    summary="Paradas cercanas, sin tiempos",
+    responses=_respuestas(400, 429),
+)
 async def get_paradas_cercanas(
     lat: float = Query(..., description="Latitud de la ubicación"),
     lon: float = Query(..., description="Longitud de la ubicación"),
@@ -483,10 +683,9 @@ async def get_paradas_cercanas(
         60, ge=0, le=180, description="Tolerancia de orientación en grados (0-180)"
     ),
 ):
-    """
-    Obtiene las paradas cercanas a una ubicación.
+    """Obtiene las paradas cercanas a una ubicación.
 
-    A diferencia de /cercanas, este endpoint NO incluye los tiempos de llegada.
+    A diferencia de `/cercanas`, no incluye los tiempos de llegada.
     Útil cuando solo necesitas las coordenadas para mostrar en un mapa.
     """
     if not (-90 <= lat <= 90):
@@ -501,7 +700,12 @@ async def get_paradas_cercanas(
     )
 
 
-@app.get("/cercanas")
+@app.get(
+    "/cercanas",
+    tags=["Tiempos"],
+    summary="Paradas cercanas con sus tiempos",
+    responses=_respuestas(400, 429, ok=CercanasOut | GeoJSONOut),
+)
 async def get_paradas_cercanas_con_tiempos(
     lat: float = Query(..., description="Latitud de la ubicación"),
     lon: float = Query(..., description="Longitud de la ubicación"),
@@ -521,8 +725,7 @@ async def get_paradas_cercanas_con_tiempos(
     formato: str = Query("json", description="Formato de respuesta: json, geojson"),
     incluir_mapa: bool = Query(False, description="Incluir URL de OpenStreetMap"),
 ):
-    """
-    Endpoint agregado para clientes que necesitan minimizar llamadas HTTP.
+    """Endpoint agregado para clientes que necesitan minimizar llamadas HTTP.
 
     Devuelve las paradas cercanas CON sus tiempos de llegada en UNA sola llamada.
     Este es el endpoint principal para apps, webs e integraciones.
@@ -633,22 +836,17 @@ async def get_paradas_cercanas_con_tiempos(
     return response_data
 
 
-@app.get("/paradas/{codigo}", response_model=ParadaOut)
+@app.get(
+    "/paradas/{codigo}",
+    response_model=ParadaOut,
+    tags=["Paradas"],
+    summary="Una parada",
+    responses=_respuestas(404, 429),
+)
 async def get_parada(
     codigo: str = Path(..., pattern=CODIGO_PARADA_PATTERN, description="Código numérico de la parada"),
 ):
-    """
-    Obtiene una parada específica por su código.
-
-    Args:
-        codigo: Código de la parada (ej: "43", "183")
-
-    Returns:
-        Datos de la parada
-
-    Raises:
-        HTTPException 404: Si la parada no existe
-    """
+    """Obtiene una parada específica por su código."""
     parada = await tussam_service.get_parada_by_codigo(codigo)
     if not parada:
         raise HTTPException(status_code=404, detail="Parada no encontrada")
@@ -661,6 +859,9 @@ async def get_parada(
     # exclude_unset y no exclude_none: `sentido: null` es un valor con significado
     # (línea en ambos sentidos) y debe llegar al cliente.
     response_model_exclude_unset=True,
+    tags=["Tiempos"],
+    summary="Tiempos de llegada a una parada",
+    responses=_respuestas(404, 429, 500),
 )
 async def get_tiempos(
     codigo: str = Path(..., pattern=CODIGO_PARADA_PATTERN, description="Código numérico de la parada"),
@@ -692,40 +893,43 @@ async def get_tiempos(
         raise HTTPException(status_code=500, detail="Error interno")
 
 
-@app.get("/lineas", response_model=list[LineaOut])
+@app.get(
+    "/lineas",
+    response_model=list[LineaOut],
+    tags=["Líneas"],
+    summary="Todas las líneas",
+    responses=_respuestas(429),
+)
 async def get_lineas():
-    """
-    Obtiene todas las líneas de TUSSAM.
-
-    Returns:
-        Lista de líneas con número, nombre y color
-    """
+    """Obtiene todas las líneas de TUSSAM."""
     return await tussam_service.get_lineas()
 
 
-@app.get("/lineas/{linea_numero}/paradas", response_model=list[ParadaLineaOut])
+@app.get(
+    "/lineas/{linea_numero}/paradas",
+    response_model=list[ParadaLineaOut],
+    tags=["Líneas"],
+    summary="Recorrido de una línea",
+    responses=_respuestas(429),
+)
 async def get_paradas_de_linea(
     linea_numero: str = Path(..., pattern=LINEA_NUMERO_PATTERN, description="Número de línea (ej: 01, C4)"),
 ):
-    """
-    Obtiene las paradas de una línea específica, ordenadas por sentido y recorrido.
-
-    Args:
-        linea_numero: Número de la línea (ej: "01", "C4", "21")
-    """
+    """Obtiene las paradas de una línea específica, ordenadas por sentido y recorrido."""
     return await tussam_service.get_paradas_de_linea(linea_numero)
 
 
-@app.get("/paradas/{codigo}/lineas", response_model=list[str])
+@app.get(
+    "/paradas/{codigo}/lineas",
+    response_model=list[str],
+    tags=["Paradas"],
+    summary="Líneas que pasan por una parada",
+    responses=_respuestas(429),
+)
 async def get_lineas_de_parada(
     codigo: str = Path(..., pattern=CODIGO_PARADA_PATTERN, description="Código numérico de la parada"),
 ):
-    """
-    Obtiene las líneas que pasan por una parada específica.
-
-    Args:
-        codigo: Código de la parada (ej: "252")
-    """
+    """Obtiene las líneas que pasan por una parada específica."""
     return await tussam_service.get_lineas_de_parada(codigo)
 
 
@@ -761,7 +965,13 @@ async def _sync_guard():
             raise HTTPException(status_code=502, detail=str(e))
 
 
-@app.post("/sync/paradas", dependencies=[Depends(verify_sync_key)])
+@app.post(
+    "/sync/paradas",
+    dependencies=[Depends(verify_sync_key)],
+    tags=["Sincronización"],
+    summary="Sincronizar paradas",
+    responses=_respuestas(403, 409, 429, 502, 503, ok=SyncOut),
+)
 async def sync_paradas():
     """Sincroniza las paradas desde la API de TUSSAM. Requiere X-API-Key."""
     async with _sync_guard():
@@ -769,7 +979,13 @@ async def sync_paradas():
     return {"message": f"Se sincronizaron {count} paradas"}
 
 
-@app.post("/sync/lineas", dependencies=[Depends(verify_sync_key)])
+@app.post(
+    "/sync/lineas",
+    dependencies=[Depends(verify_sync_key)],
+    tags=["Sincronización"],
+    summary="Sincronizar líneas",
+    responses=_respuestas(403, 409, 429, 502, 503, ok=SyncOut),
+)
 async def sync_lineas():
     """Sincroniza las líneas desde la API de TUSSAM. Requiere X-API-Key."""
     async with _sync_guard():
@@ -777,7 +993,13 @@ async def sync_lineas():
     return {"message": f"Se sincronizaron {count} líneas"}
 
 
-@app.post("/sync/all", dependencies=[Depends(verify_sync_key)])
+@app.post(
+    "/sync/all",
+    dependencies=[Depends(verify_sync_key)],
+    tags=["Sincronización"],
+    summary="Sincronizar todo (unos 15 minutos)",
+    responses=_respuestas(403, 409, 429, 502, 503, ok=SyncAllOut),
+)
 async def sync_all():
     """Sincroniza todo (paradas + líneas + relaciones). Requiere X-API-Key.
 
@@ -809,7 +1031,13 @@ async def sync_all():
     return resultado | errores
 
 
-@app.post("/sync/paradas-lineas", dependencies=[Depends(verify_sync_key)])
+@app.post(
+    "/sync/paradas-lineas",
+    dependencies=[Depends(verify_sync_key)],
+    tags=["Sincronización"],
+    summary="Sincronizar recorridos",
+    responses=_respuestas(403, 409, 429, 502, 503, ok=SyncOut),
+)
 async def sync_paradas_lineas():
     """Sincroniza la relación paradas-líneas. Requiere X-API-Key."""
     async with _sync_guard():
@@ -817,9 +1045,15 @@ async def sync_paradas_lineas():
     return {"message": f"Se sincronizaron {count} relaciones parada-línea"}
 
 
-@app.post("/sync/direcciones", dependencies=[Depends(verify_sync_key)])
+@app.post(
+    "/sync/direcciones",
+    dependencies=[Depends(verify_sync_key)],
+    tags=["Sincronización"],
+    summary="Geocodificar paradas sin dirección",
+    responses=_respuestas(403, 409, 429, 503, ok=SyncDireccionesOut),
+)
 async def sync_direcciones():
-    """Geocodifica paradas sin dirección (~4 min). Requiere X-API-Key."""
+    """Geocodifica paradas sin dirección, a razón de una por segundo. Requiere X-API-Key."""
     async with _sync_guard():
         result = await tussam_service.sync_direcciones_all()
     return {

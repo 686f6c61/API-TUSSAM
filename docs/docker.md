@@ -21,10 +21,10 @@ docker compose up -d
 
 # Verificar
 curl http://localhost:8081/health
-# {"status":"ok","db":"connected","paradas_en_db":1038,"version":"2.1.1"}
+# {"status":"ok","db":"connected","paradas_en_db":1055,"version":"2.2.1"}
 ```
 
-La API estará disponible en `http://localhost:8081`. La base de datos incluida (`data/tussam.db`) ya contiene 1.038 paradas, 50 líneas y 2.009 relaciones.
+La API estará disponible en `http://localhost:8081`. La base de datos incluida (`data/tussam.db`) ya contiene 1.055 paradas, 58 líneas y 2.369 relaciones.
 
 ### Sin clonar el repositorio
 
@@ -56,27 +56,7 @@ La definición completa está en [`docker-compose.yml`](../docker-compose.yml) y
 
 ## Variables de entorno
 
-| Variable | Default | Descripción |
-|----------|---------|-------------|
-| `APP_ENV` | `development` | Entorno de ejecución (`production` aplica defaults más restrictivos) |
-| `SYNC_API_KEY` | *(requerida)* | Clave para proteger `/sync/*` |
-| `ALLOW_UNAUTHENTICATED_SYNC` | `false` | Permite sync sin API key solo para desarrollo local explícito |
-| `ENABLE_DOCS` | `true` en dev, `false` en prod | Habilitar `/docs`, `/redoc` y `/openapi.json` |
-| `CORS_ORIGINS` | `*` en dev, vacío en prod | Orígenes CORS separados por coma |
-| `ALLOWED_HOSTS` | vacío | Hosts permitidos separados por coma |
-| `TRUSTED_PROXY_IPS` | vacío | IPs de proxy de las que se acepta `X-Forwarded-For` para el rate limiting |
-| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | IPs de las que uvicorn confía en las cabeceras `X-Forwarded-*` |
-| `TIEMPOS_CACHE_TTL_SECONDS` | `60` | TTL de cache fresca para tiempos de llegada |
-| `TIEMPOS_STALE_TTL_SECONDS` | `600` | Tiempo máximo para devolver cache antigua si TUSSAM falla |
-| `TUSSAM_MAX_CONCURRENT_REQUESTS` | `4` | Límite de concurrencia saliente hacia TUSSAM |
-| `TUSSAM_MAX_REQUESTS_PER_MINUTE` | `9` | Peticiones a TUSSAM por minuto, sumando usuarios y sync. TUSSAM bloquea la IP 10 minutos si se superan unas 10 |
-| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `8.0` | Pausa entre peticiones de sincronización a TUSSAM |
-| `SYNC_MIN_COMPLETENESS_RATIO` | `0.8` | Proporción mínima del catálogo que un sync debe recuperar para darse por bueno |
-| `SYNC_ENABLED` | `true` | Activar sincronización semanal automática |
-| `SYNC_DAY` | `sun` | Día de la semana (`mon`-`sun`) |
-| `SYNC_HOUR` | `11` | Hora UTC (0-23) |
-| `SYNC_MINUTE` | `0` | Minuto (0-59) |
-| `LOG_LEVEL` | `INFO` | Nivel de log de la aplicación |
+La tabla completa está en [Configuración](configuracion.md). La única imprescindible es `SYNC_API_KEY`:
 
 ```bash
 # Opción 1: variable de entorno
@@ -124,7 +104,7 @@ curl http://localhost:8081/health
 # Paradas cercanas a Puerta de Carmona
 curl "http://localhost:8081/cercanas?lat=37.3886&lon=-5.9850&max_paradas=2"
 
-# Sincronización manual (requiere API key; tarda unos 13 minutos)
+# Sincronización manual (requiere API key; tarda unos 15 minutos)
 curl -X POST http://localhost:8081/sync/all -H "X-API-Key: $SYNC_API_KEY"
 ```
 

@@ -474,8 +474,8 @@ async def test_sync_paradas_lineas_aborta_si_parcial(service, db_with_relations)
 
     relaciones_antes = await database.count_paradas_lineas()
     with patch.object(service, "_get_with_retry", new_callable=AsyncMock) as mock_get:
-        # Primera llamada: lista de líneas; siguientes: nodos de cada sentido.
-        mock_get.side_effect = [respuesta, nodos, nodos]
+        # Líneas de día, líneas de noche y nodos de cada sentido.
+        mock_get.side_effect = [respuesta, respuesta, nodos, nodos]
         with pytest.raises(RuntimeError, match="incompleto"):
             await service.sync_paradas_lineas_from_api()
 
