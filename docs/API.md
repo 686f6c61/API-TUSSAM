@@ -710,7 +710,7 @@ curl -X POST http://localhost:8080/sync/all \
 
 Si falla alguna fase, responde `200` con `message: "Sincronización parcial"` y el motivo en la clave correspondiente. Si fallan todas, responde `502` con los motivos en `detail`.
 
-La sincronización completa hace unas 100 peticiones y tarda alrededor de 4 minutos, porque TUSSAM bloquea la IP durante 10 minutos si se superan unas 10 peticiones en 10 segundos. Ajusta el tiempo de espera del cliente y del proxy. Si la IP ya está bloqueada, responde `502` e indica cuántos segundos faltan.
+La sincronización completa hace unas 100 peticiones y tarda alrededor de 13 minutos, porque TUSSAM bloquea la IP durante 10 minutos si se superan unas 10 peticiones por minuto. Ajusta el tiempo de espera del cliente y del proxy. Si la IP ya está bloqueada, responde `502` e indica cuántos segundos faltan.
 
 #### `POST /sync/paradas`
 
@@ -1174,8 +1174,8 @@ TUSSAM/
 | `TIEMPOS_CACHE_TTL_SECONDS` | `60` | TTL de cache fresca para tiempos |
 | `TIEMPOS_STALE_TTL_SECONDS` | `600` | Tiempo máximo de cache antigua si TUSSAM falla |
 | `TUSSAM_MAX_CONCURRENT_REQUESTS` | `4` | Concurrencia saliente máxima hacia TUSSAM |
-| `TUSSAM_MAX_REQUESTS_PER_WINDOW` | `8` | Peticiones a TUSSAM cada 10 segundos, sumando usuarios y sync. TUSSAM bloquea la IP 10 minutos si se superan unas 10 |
-| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `2.0` | Pausa entre peticiones de sincronización |
+| `TUSSAM_MAX_REQUESTS_PER_MINUTE` | `9` | Peticiones a TUSSAM por minuto, sumando usuarios y sync. TUSSAM bloquea la IP 10 minutos si se superan unas 10 |
+| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `8.0` | Pausa entre peticiones de sincronización |
 | `SYNC_ENABLED` | `true` | Activar scheduler de sync semanal |
 | `SYNC_DAY` | `sun` | Dia de sincronizacion |
 | `SYNC_HOUR` | `11` | Hora UTC |

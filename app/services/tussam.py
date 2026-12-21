@@ -44,9 +44,9 @@ NOMINATIM_API_URL = "https://nominatim.openstreetmap.org/reverse"
 # mientras que el contenedor corre en UTC.
 TUSSAM_TIMEZONE = ZoneInfo("Europe/Madrid")
 
-# Cloudflare bloquea la IP 10 minutos al superar unas 10 peticiones en 10 segundos
-# (medido el 21-12-2026). El margen hasta ese límite es configurable.
-TUSSAM_WINDOW_SECONDS = 10.0
+# Cloudflare bloquea la IP 10 minutos en torno a la petición 11 de una ventana de
+# más de 20 segundos (medido el 21-12-2026); se asume que es de un minuto.
+TUSSAM_WINDOW_SECONDS = 60.0
 # Espera máxima por un turno: un usuario prefiere una respuesta sin tiempos a una
 # petición colgada; un sync puede aguardar.
 MAX_ESPERA_USUARIO_SECONDS = 10.0
@@ -105,11 +105,11 @@ class TussamService:
             "TUSSAM_MAX_CONCURRENT_REQUESTS", 4
         )
         self.sync_request_delay_seconds = env_float(
-            "TUSSAM_SYNC_REQUEST_DELAY_SECONDS", 2.0
+            "TUSSAM_SYNC_REQUEST_DELAY_SECONDS", 8.0
         )
         # Turnos de salida ya concedidos (reloj monótono), los más recientes al final.
-        self.max_requests_per_window = env_int("TUSSAM_MAX_REQUESTS_PER_WINDOW", 8)
-        self._turnos: deque[float] = deque(maxlen=self.max_requests_per_window)
+        self.max_requests_per_minute = env_int("TUSSAM_MAX_REQUESTS_PER_MINUTE", 9)
+        self._turnos: deque[float] = deque(maxlen=self.max_requests_per_minute)
         self._bloqueado_hasta = 0.0
         self._recorrido: tuple[float, RecorridoRed] | None = None
         # Guardián de completitud del sync. La API de TUSSAM solo lista las líneas
@@ -261,7 +261,7 @@ class TussamService:
         return recorrido if time.monotonic() - obtenido < RECORRIDO_TTL_SECONDS else None
 
     async def _recorrer_red(self) -> RecorridoRed:
-        """Consulta las paradas de todas las líneas (unas 100 peticiones, ~4 min).
+        """Consulta las paradas de todas las líneas (unas 100 peticiones, ~13 min).
 
         Paradas y relaciones se obtienen de las mismas respuestas, así que un
         recorrido sin fallos se reutiliza en las siguientes fases del sync.

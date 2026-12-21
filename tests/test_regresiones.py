@@ -272,19 +272,19 @@ async def test_respuesta_sin_buses_se_cachea(db_with_paradas, client, upstream):
 
 
 async def test_ritmo_de_salida_acotado(upstream, sin_espera):
-    """La novena petición de una ráfaga espera a que se libere la ventana."""
+    """Agotado el cupo, la siguiente petición espera a que se libere la ventana."""
     upstream(lambda req: httpx.Response(200, json={}))
-    for _ in range(tussam_service.max_requests_per_window):
+    for _ in range(tussam_service.max_requests_per_minute):
         await tussam_service._get_with_retry("https://origen/")
     assert sin_espera == []
-    await tussam_service._get_with_retry("https://origen/")
-    assert len(sin_espera) == 1 and 9 < sin_espera[0] <= 10
+    await tussam_service._get_with_retry("https://origen/", max_wait=300)
+    assert len(sin_espera) == 1 and 59 < sin_espera[0] <= 60
 
 
 async def test_exceso_de_consultas_no_deja_al_usuario_colgado(upstream, sin_espera):
     """Con la cola llena se responde enseguida en vez de acumular esperas."""
     upstream(lambda req: httpx.Response(200, json={}))
-    for _ in range(2 * tussam_service.max_requests_per_window):
+    for _ in range(tussam_service.max_requests_per_minute):
         await tussam_service._get_with_retry("https://origen/")
     with pytest.raises(OrigenLimitadoError):
         await tussam_service._get_with_retry("https://origen/")

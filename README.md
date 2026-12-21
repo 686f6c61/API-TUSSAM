@@ -397,8 +397,8 @@ curl -X POST http://localhost:8081/sync/all -H "X-API-Key: $SYNC_API_KEY"
 | `TIEMPOS_CACHE_TTL_SECONDS` | `60` | TTL de cache fresca para tiempos de llegada |
 | `TIEMPOS_STALE_TTL_SECONDS` | `600` | Tiempo máximo para devolver cache antigua si TUSSAM falla |
 | `TUSSAM_MAX_CONCURRENT_REQUESTS` | `4` | Límite de concurrencia saliente hacia TUSSAM |
-| `TUSSAM_MAX_REQUESTS_PER_WINDOW` | `8` | Peticiones a TUSSAM cada 10 segundos, sumando usuarios y sync. TUSSAM bloquea la IP 10 minutos si se superan unas 10 |
-| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `2.0` | Pausa entre peticiones de sincronización a TUSSAM |
+| `TUSSAM_MAX_REQUESTS_PER_MINUTE` | `9` | Peticiones a TUSSAM por minuto, sumando usuarios y sync. TUSSAM bloquea la IP 10 minutos si se superan unas 10 |
+| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `8.0` | Pausa entre peticiones de sincronización a TUSSAM |
 | `SYNC_MIN_COMPLETENESS_RATIO` | `0.8` | Proporción mínima del catálogo actual que un sync debe recuperar para reemplazarlo (protege frente a sincronizaciones en franjas de baja actividad) |
 | `SYNC_ENABLED` | `true` | Activar scheduler semanal |
 | `SYNC_DAY` | `sun` | Día de la semana para sync |
