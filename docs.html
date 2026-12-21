@@ -83,7 +83,7 @@
 
       <main id="doc-main" class="docs-content">
         <section id="intro">
-          <p class="eyebrow">Documentación · v2.0.0</p>
+          <p class="eyebrow">Documentación · v2.1.0</p>
           <h1 class="docs-h1">API TUSSAM</h1>
           <p class="docs-lede">
             API REST de código abierto para consultar paradas, líneas y tiempos de llegada de los autobuses de TUSSAM (Sevilla) en tiempo real. Actúa como proxy inteligente sobre la API interna de TUSSAM: normaliza los datos, cachea los tiempos, reintenta con criterio ante los errores del origen y expone CORS para poder llamarse desde cualquier cliente.
@@ -148,17 +148,21 @@
           <div class="docs-callout">
             <strong>Escalado.</strong> Los cubos viven en memoria del proceso. Despliega con un solo worker y escala por réplicas; con varios workers, el límite efectivo se multiplicaría. Para un límite global real, externaliza el estado (Redis). El endpoint <code>/health</code> está exento del rate limiting.
           </div>
+          <div class="docs-callout">
+            <strong>Capacidad real.</strong> Estos límites protegen la API, pero el techo lo pone TUSSAM: unas 10 peticiones por minuto y por IP. Una instancia puede refrescar como máximo 9 paradas distintas por minuto entre todos sus clientes; el resto se sirve desde la cache.
+          </div>
         </section>
 
         <section id="resiliencia">
           <h2 class="docs-h2">Resiliencia y cache</h2>
           <p>
-            El origen (<code>reddelineas.tussam.es</code>) devuelve 429 con facilidad y a veces cambia el formato de la respuesta. La API está construida para que el cliente nunca herede esos problemas:
+            El origen (<code>reddelineas.tussam.es</code>) bloquea la IP durante 10 minutos al superar unas 10 peticiones por minuto, y a veces cambia el formato de la respuesta. La API está construida para que el cliente nunca herede esos problemas:
           </p>
           <ul class="docs-list">
             <li><strong>Cache fresco (TTL 60 s):</strong> los tiempos se sirven desde SQLite; el origen solo se consulta cuando expiran.</li>
             <li><strong>Single-flight por parada:</strong> muchas peticiones simultáneas a la misma parada generan una sola llamada al origen.</li>
-            <li><strong>Reintentos con backoff:</strong> los 429 y 5xx se reintentan respetando el <code>Retry-After</code> que envíe el origen.</li>
+            <li><strong>Ritmo de salida acotado:</strong> como máximo 9 consultas por minuto al origen, sumando usuarios y sincronización.</li>
+            <li><strong>Pausa ante bloqueos:</strong> si el origen bloquea la IP, no se le consulta hasta que vence el plazo. Los errores puntuales se reintentan con backoff.</li>
             <li><strong>Cache stale (hasta 10 min):</strong> si el origen cae, se sirve la última respuesta válida marcada con <code>stale: true</code> y su <code>cached_at</code>.</li>
           </ul>
           <p>
@@ -347,6 +351,8 @@
               <tr><td><code>tiempo_minutos</code></td><td>int</td><td>Minutos hasta la llegada. Puede ser negativo (bus ya en la parada)</td></tr>
               <tr><td><code>destino</code></td><td>string</td><td>Nombre del destino final</td></tr>
               <tr><td><code>distancia_metros</code></td><td>int / null</td><td>Distancia del bus a la parada</td></tr>
+              <tr><td><code>vehiculo</code></td><td>int / null</td><td>Identificador del autobús</td></tr>
+              <tr><td><code>atributos</code></td><td>array</td><td>Avisos del viaje, casi siempre vacío (ej: <code>viaje_incompleto</code>)</td></tr>
               <tr><td><code>sentido</code></td><td>int / null</td><td>1 (ida), 2 (vuelta), o null si la línea pasa en ambos sentidos</td></tr>
             </tbody>
           </table>
@@ -403,7 +409,7 @@
           <p>Estado de la API y de la base de datos para Docker, balanceadores y monitorización. No consulta el origen ni consume cuota de rate limiting.</p>
           <div class="code-block">
             <div class="code-block-head"><span>respuesta 200</span></div>
-            <pre><code>{ "status": "ok", "db": "connected", "paradas_en_db": 967, "version": "2.0.0" }</code></pre>
+            <pre><code>{ "status": "ok", "db": "connected", "paradas_en_db": 967, "version": "2.1.0" }</code></pre>
           </div>
           <ul class="docs-list">
             <li><code>status: "ok"</code> — operativo con datos.</li>
@@ -423,11 +429,11 @@
           <table class="docs-table">
             <thead><tr><th>Endpoint</th><th>Acción</th></tr></thead>
             <tbody>
-              <tr><td><code>POST /sync/all</code></td><td>Paradas + líneas + relaciones, en orden.</td></tr>
+              <tr><td><code>POST /sync/all</code></td><td>Paradas + líneas + relaciones, en orden (~13 min, por el límite del origen).</td></tr>
               <tr><td><code>POST /sync/paradas</code></td><td>Solo el catálogo de paradas.</td></tr>
               <tr><td><code>POST /sync/lineas</code></td><td>Solo el catálogo de líneas.</td></tr>
               <tr><td><code>POST /sync/paradas-lineas</code></td><td>Solo las relaciones parada-línea.</td></tr>
-              <tr><td><code>POST /sync/direcciones</code></td><td>Geocodifica paradas sin dirección con Nominatim (~4 min).</td></tr>
+              <tr><td><code>POST /sync/direcciones</code></td><td>Geocodifica paradas sin dirección con Nominatim (1 por segundo).</td></tr>
             </tbody>
           </table>
           </div>
@@ -450,6 +456,7 @@
               <tr><td><code>422</code></td><td>Validación de formato en el borde (código no numérico, radio o max_paradas fuera de rango).</td></tr>
               <tr><td><code>429</code></td><td>Rate limit superado. Consulta <code>Retry-After</code>.</td></tr>
               <tr><td><code>500</code></td><td>Error interno inesperado.</td></tr>
+              <tr><td><code>502</code></td><td>El origen falla, limita la IP o devuelve datos incompletos durante un sync. El catálogo no se modifica.</td></tr>
               <tr><td><code>503</code></td><td>Base de datos no disponible, o configuración de sync insegura.</td></tr>
             </tbody>
           </table>
@@ -462,13 +469,14 @@
           <div class="code-block">
             <div class="code-block-head"><span>imagen publicada en GHCR</span></div>
             <pre><code># Descarga la imagen del GitHub Container Registry
-docker pull ghcr.io/686f6c61/api-tussam:main
+docker pull ghcr.io/686f6c61/api-tussam:latest
 
 # Arráncala (escucha en el puerto 8081; la clave solo hace falta para /sync/*)
 export MI_CLAVE_DE_SYNC=$(openssl rand -hex 24)
 docker run -d -p 8081:8080 \
+  -v tussam-data:/app/data \
   -e SYNC_API_KEY=$MI_CLAVE_DE_SYNC \
-  ghcr.io/686f6c61/api-tussam:main
+  ghcr.io/686f6c61/api-tussam:latest
 
 # Verifica el estado
 curl http://localhost:8081/health</code></pre>
@@ -480,9 +488,9 @@ SYNC_API_KEY=$MI_CLAVE_DE_SYNC docker compose up -d</code></pre>
           </div>
           <div class="code-block">
             <div class="code-block-head"><span>sin Docker</span></div>
-            <pre><code>pip install -e .
+            <pre><code>uv sync
 export MI_CLAVE_DE_SYNC=$(openssl rand -hex 24)
-SYNC_API_KEY=$MI_CLAVE_DE_SYNC uvicorn app.main:app \
+SYNC_API_KEY=$MI_CLAVE_DE_SYNC uv run uvicorn app.main:app \
   --host 0.0.0.0 --port 8080 --proxy-headers</code></pre>
           </div>
         </section>
@@ -501,6 +509,9 @@ SYNC_API_KEY=$MI_CLAVE_DE_SYNC uvicorn app.main:app \
               <tr><td><code>TRUSTED_PROXY_IPS</code></td><td>—</td><td>IPs de proxy de las que se acepta <code>X-Forwarded-For</code>.</td></tr>
               <tr><td><code>TIEMPOS_CACHE_TTL_SECONDS</code></td><td>60</td><td>TTL del cache fresco de tiempos.</td></tr>
               <tr><td><code>TIEMPOS_STALE_TTL_SECONDS</code></td><td>600</td><td>Antigüedad máxima de la cache stale de respaldo.</td></tr>
+              <tr><td><code>TUSSAM_MAX_REQUESTS_PER_MINUTE</code></td><td>9</td><td>Consultas por minuto al origen, sumando usuarios y sync.</td></tr>
+              <tr><td><code>TUSSAM_SYNC_REQUEST_DELAY_SECONDS</code></td><td>8.0</td><td>Pausa entre consultas durante un sync.</td></tr>
+              <tr><td><code>LOG_LEVEL</code></td><td>INFO</td><td>Nivel de log de la aplicación.</td></tr>
               <tr><td><code>SYNC_MIN_COMPLETENESS_RATIO</code></td><td>0.8</td><td>Proporción mínima del catálogo que un sync debe recuperar para reemplazarlo. Evita mutilar la red al sincronizar en franjas de baja actividad.</td></tr>
               <tr><td><code>SYNC_ENABLED</code> / <code>SYNC_DAY</code> / <code>SYNC_HOUR</code> / <code>SYNC_MINUTE</code></td><td>true / sun / 11 / 0</td><td>Programación del sync semanal (hora en UTC; mediodía por defecto, con la red en servicio).</td></tr>
             </tbody>

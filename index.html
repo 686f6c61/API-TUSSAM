@@ -87,8 +87,8 @@
               Esta API no oficial conecta con TUSSAM cuando la ejecutas. Normaliza coordenadas, guarda tiempos en caché y, si el origen falla, puede servir el último dato disponible. Esta web es la documentación del proyecto y no consulta llegadas en directo.
             </p>
             <div class="install-line" role="group" aria-label="Comando de arranque">
-              <code>docker pull ghcr.io/686f6c61/api-tussam:main</code>
-              <button class="copy-command" type="button" data-copy="docker pull ghcr.io/686f6c61/api-tussam:main">Copiar</button>
+              <code>docker pull ghcr.io/686f6c61/api-tussam:latest</code>
+              <button class="copy-command" type="button" data-copy="docker pull ghcr.io/686f6c61/api-tussam:latest">Copiar</button>
             </div>
           </div>
 
@@ -236,8 +236,8 @@
             <span class="resil-tag good">La API responde</span>
           </div>
           <div class="resil-row">
-            <div class="resil-problem"><strong>Rate limit agresivo</strong><p>Bloquea peticiones frecuentes con HTTP 429.</p></div>
-            <div class="resil-solution"><strong>Cache con TTL de 60 s</strong><p>Los tiempos se sirven desde SQLite; el origen solo se consulta al expirar.</p></div>
+            <div class="resil-problem"><strong>Rate limit agresivo</strong><p>Bloquea la IP 10 minutos al superar unas 10 peticiones por minuto.</p></div>
+            <div class="resil-solution"><strong>Cache y ritmo acotado</strong><p>Los tiempos se guardan 60 s y nunca se superan 9 consultas por minuto al origen.</p></div>
           </div>
           <div class="resil-row">
             <div class="resil-problem"><strong>Se satura con ráfagas</strong><p>Muchas llamadas iguales a la vez lo tumban.</p></div>
