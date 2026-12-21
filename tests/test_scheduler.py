@@ -3,8 +3,9 @@ Tests para app/scheduler.py - Scheduler de sincronización semanal.
 """
 
 import asyncio
+from unittest.mock import MagicMock, patch
+
 import pytest
-from unittest.mock import patch, MagicMock
 
 from app import scheduler
 
@@ -55,7 +56,7 @@ def test_start_scheduler_disabled(monkeypatch):
 
 
 def test_start_scheduler_defaults(monkeypatch):
-    """Sin variables de entorno, usa defaults (sun, 4:00)."""
+    """Sin variables de entorno, usa defaults (sun, 11:00)."""
     monkeypatch.delenv("SYNC_ENABLED", raising=False)
     monkeypatch.delenv("SYNC_DAY", raising=False)
     monkeypatch.delenv("SYNC_HOUR", raising=False)

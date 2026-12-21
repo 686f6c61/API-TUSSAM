@@ -5,13 +5,13 @@ Usa FastAPI TestClient con httpx para tests síncronos de endpoints.
 Mockea el servicio de TUSSAM para no depender de la API externa.
 """
 
-import pytest
-import httpx
 from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app import database
-
 
 # ── Helpers ──────────────────────────────────────────────────────────
 

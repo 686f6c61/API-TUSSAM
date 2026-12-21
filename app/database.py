@@ -11,17 +11,19 @@ Gestión de SQLite para almacenar:
 Usa una conexión persistente en modo WAL para mejor rendimiento en lecturas concurrentes.
 
 Autor: 686f6c61 (https://github.com/686f6c61)
-Versión: 2.0.0
+Versión: 2.1.0
 Licencia: PolyForm Noncommercial 1.0.0 (uso no comercial)
 """
 
-import aiosqlite
 import asyncio
-import logging
-from typing import List, Optional
-from datetime import datetime, timedelta, timezone
-import math
 import json
+import logging
+import math
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+
+import aiosqlite
 
 from app.env import env_int
 
@@ -34,7 +36,7 @@ CACHE_TTL_SECONDS = env_int("TIEMPOS_CACHE_TTL_SECONDS", 60)
 STALE_CACHE_TTL_SECONDS = env_int("TIEMPOS_STALE_TTL_SECONDS", 600)
 
 # Conexión persistente (se inicializa en startup, se cierra en shutdown)
-_db: Optional[aiosqlite.Connection] = None
+_db: aiosqlite.Connection | None = None
 
 # Lock global de escritura.
 #
@@ -45,7 +47,7 @@ _db: Optional[aiosqlite.Connection] = None
 # parada-línea), dejando la base de datos en un estado parcial imposible de
 # revertir. Serializar toda escritura bajo un único lock garantiza que cada
 # transacción completa sea atómica frente a las demás.
-_write_lock: Optional[asyncio.Lock] = None
+_write_lock: asyncio.Lock | None = None
 
 
 def _get_write_lock() -> asyncio.Lock:
@@ -58,6 +60,29 @@ def _get_write_lock() -> asyncio.Lock:
     if _write_lock is None:
         _write_lock = asyncio.Lock()
     return _write_lock
+
+
+@asynccontextmanager
+async def _write_transaction() -> AsyncIterator[aiosqlite.Connection]:
+    """Ejecuta un bloque de escrituras como una transacción completa.
+
+    Confirma al salir y revierte ante cualquier fallo. Como toda la aplicación
+    comparte una conexión, una transacción fallida sin revertir quedaría abierta
+    y la confirmaría a medias el siguiente ``commit()`` de otra petición. Se
+    captura ``BaseException`` para cubrir también la cancelación de la tarea.
+
+    Yields:
+        La conexión compartida, con el lock de escritura adquirido.
+    """
+    db = await get_db()
+    async with _get_write_lock():
+        try:
+            yield db
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            raise
+
 
 PARADA_COLUMNS = (
     "codigo, nombre, latitud, longitud, calle, numero, codigo_postal, "
@@ -72,12 +97,16 @@ def _now_iso() -> str:
     razona en UTC), evitando saltos de una hora en el TTL de cache por cambios
     de horario de verano o despliegues en zonas distintas.
     """
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 async def get_db() -> aiosqlite.Connection:
     """
     Devuelve la conexión persistente a SQLite (singleton).
+
+    Las consultas de varias filas deben usar ``execute_fetchall``: con ``execute``
+    y ``fetchall`` por separado, una escritura puede colarse entre ambos y alterar
+    las filas de un cursor abierto (se han visto columnas a ``None``).
     
     Se crea una sola vez al iniciar la aplicación y se reutiliza en todas
     las queries. Esto evita el coste de abrir/cerrar conexiones por petición.
@@ -225,15 +254,14 @@ async def init_db():
 # Paradas
 # ---------------------------------------------------------------------------
 
-async def get_all_paradas_from_db() -> List[dict]:
+async def get_all_paradas_from_db() -> list[dict]:
     """Obtiene todas las paradas de la base de datos."""
     db = await get_db()
     db.row_factory = aiosqlite.Row
-    async with db.execute(
+    rows = await db.execute_fetchall(
         f"SELECT {PARADA_COLUMNS} FROM paradas ORDER BY codigo"
-    ) as cursor:
-        rows = await cursor.fetchall()
-        return [dict(row) for row in rows]
+    )
+    return [dict(row) for row in rows]
 
 
 async def count_paradas() -> int:
@@ -265,12 +293,11 @@ async def save_parada(
     nombre: str,
     latitud: float,
     longitud: float,
-    calle: str = None,
-    numero: str = None,
+    calle: str | None = None,
+    numero: str | None = None,
 ):
     """Guarda una sola parada en la base de datos."""
-    db = await get_db()
-    async with _get_write_lock():
+    async with _write_transaction() as db:
         await db.execute(
             """
             INSERT OR REPLACE INTO paradas (codigo, nombre, latitud, longitud, calle, numero, updated_at)
@@ -278,16 +305,14 @@ async def save_parada(
         """,
             (codigo, nombre, latitud, longitud, calle, numero, _now_iso()),
         )
-        await db.commit()
 
 
-async def save_paradas_batch(paradas: List[dict]):
+async def save_paradas_batch(paradas: list[dict]):
     """
     Guarda múltiples paradas. Preserva las columnas de dirección
     si la parada ya existe y la nueva no trae calle.
     """
-    db = await get_db()
-    async with _get_write_lock():
+    async with _write_transaction() as db:
         for p in paradas:
             calle = p.get("calle")
             if calle:
@@ -319,10 +344,9 @@ async def save_paradas_batch(paradas: List[dict]):
                 """,
                     (p["codigo"], p["nombre"], p["latitud"], p["longitud"], _now_iso()),
                 )
-        await db.commit()
 
 
-async def get_parada_by_codigo(codigo: str) -> Optional[dict]:
+async def get_parada_by_codigo(codigo: str) -> dict | None:
     """Obtiene una parada específica por su código."""
     db = await get_db()
     db.row_factory = aiosqlite.Row
@@ -337,24 +361,22 @@ async def get_parada_by_codigo(codigo: str) -> Optional[dict]:
 # Líneas
 # ---------------------------------------------------------------------------
 
-async def get_lineas_from_db() -> List[dict]:
+async def get_lineas_from_db() -> list[dict]:
     """Obtiene todas las líneas con horarios y sublinea."""
     db = await get_db()
     db.row_factory = aiosqlite.Row
-    async with db.execute(
+    rows = await db.execute_fetchall(
         "SELECT numero, nombre, color, sublinea, "
         "hora_inicio_ida, hora_fin_ida, "
         "hora_inicio_vuelta, hora_fin_vuelta, "
         "updated_at FROM lineas ORDER BY numero"
-    ) as cursor:
-        rows = await cursor.fetchall()
-        return [dict(row) for row in rows]
+    )
+    return [dict(row) for row in rows]
 
 
-async def save_lineas_batch(lineas: List[dict]):
+async def save_lineas_batch(lineas: list[dict]):
     """Guarda múltiples líneas con horarios y sublinea."""
-    db = await get_db()
-    async with _get_write_lock():
+    async with _write_transaction() as db:
         for linea in lineas:
             await db.execute(
                 """
@@ -372,7 +394,6 @@ async def save_lineas_batch(lineas: List[dict]):
                     _now_iso(),
                 ),
             )
-        await db.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -433,7 +454,7 @@ def bounding_box(lat: float, lon: float, radio_m: float) -> tuple:
 # Cache de tiempos
 # ---------------------------------------------------------------------------
 
-async def get_cached_tiempos(parada_codigo: str) -> Optional[dict]:
+async def get_cached_tiempos(parada_codigo: str) -> dict | None:
     """
     Obtiene los tiempos de llegada cacheados para una parada.
     Devuelve None si no existe o ha expirado.
@@ -448,7 +469,7 @@ async def get_cached_tiempos(parada_codigo: str) -> Optional[dict]:
 async def get_stale_cached_tiempos(
     parada_codigo: str,
     max_age_seconds: int = STALE_CACHE_TTL_SECONDS,
-) -> Optional[dict]:
+) -> dict | None:
     """
     Obtiene cache expirada como fallback si TUSSAM no responde.
 
@@ -470,7 +491,7 @@ async def _get_tiempos_cache(
     parada_codigo: str,
     max_age_seconds: int,
     include_metadata: bool,
-) -> Optional[dict]:
+) -> dict | None:
     db = await get_db()
     db.row_factory = aiosqlite.Row
     async with db.execute(
@@ -482,8 +503,8 @@ async def _get_tiempos_cache(
             # Retrocompatibilidad: las filas escritas antes de migrar a UTC son
             # naive; se interpretan como UTC para poder compararlas sin error.
             if cached_at.tzinfo is None:
-                cached_at = cached_at.replace(tzinfo=timezone.utc)
-            if datetime.now(timezone.utc) - cached_at <= timedelta(seconds=max_age_seconds):
+                cached_at = cached_at.replace(tzinfo=UTC)
+            if datetime.now(UTC) - cached_at <= timedelta(seconds=max_age_seconds):
                 try:
                     data = json.loads(row["tiempos_json"])
                     if include_metadata:
@@ -491,18 +512,16 @@ async def _get_tiempos_cache(
                     return data
                 except json.JSONDecodeError:
                     logger.error("Cache corrupto para parada %s, eliminando", parada_codigo)
-                    async with _get_write_lock():
+                    async with _write_transaction():
                         await db.execute(
                             "DELETE FROM tiempos_cache WHERE parada_codigo = ?", (parada_codigo,)
                         )
-                        await db.commit()
     return None
 
 
 async def save_tiempos_cache(parada_codigo: str, tiempos: dict):
     """Guarda los tiempos de llegada en el cache."""
-    db = await get_db()
-    async with _get_write_lock():
+    async with _write_transaction() as db:
         await db.execute(
             """
             INSERT OR REPLACE INTO tiempos_cache (parada_codigo, tiempos_json, cached_at)
@@ -510,7 +529,6 @@ async def save_tiempos_cache(parada_codigo: str, tiempos: dict):
         """,
             (parada_codigo, json.dumps(tiempos), _now_iso()),
         )
-        await db.commit()
 
 
 async def purge_tiempos_cache(max_age_seconds: int = STALE_CACHE_TTL_SECONDS) -> int:
@@ -524,14 +542,12 @@ async def purge_tiempos_cache(max_age_seconds: int = STALE_CACHE_TTL_SECONDS) ->
         Número de filas eliminadas.
     """
     cutoff = (
-        datetime.now(timezone.utc) - timedelta(seconds=max_age_seconds)
+        datetime.now(UTC) - timedelta(seconds=max_age_seconds)
     ).isoformat(timespec="seconds")
-    db = await get_db()
-    async with _get_write_lock():
+    async with _write_transaction() as db:
         cursor = await db.execute(
             "DELETE FROM tiempos_cache WHERE cached_at < ?", (cutoff,)
         )
-        await db.commit()
         return cursor.rowcount if cursor.rowcount is not None else 0
 
 
@@ -539,15 +555,14 @@ async def purge_tiempos_cache(max_age_seconds: int = STALE_CACHE_TTL_SECONDS) ->
 # Geocodificación de direcciones
 # ---------------------------------------------------------------------------
 
-async def get_paradas_sin_direccion() -> List[dict]:
+async def get_paradas_sin_direccion() -> list[dict]:
     """Obtiene paradas que no tienen calle asignada."""
     db = await get_db()
     db.row_factory = aiosqlite.Row
-    async with db.execute(
+    rows = await db.execute_fetchall(
         "SELECT codigo, nombre, latitud, longitud FROM paradas WHERE calle IS NULL OR calle = ''"
-    ) as cursor:
-        rows = await cursor.fetchall()
-        return [dict(row) for row in rows]
+    )
+    return [dict(row) for row in rows]
 
 
 async def update_parada_direccion(
@@ -556,8 +571,7 @@ async def update_parada_direccion(
     comunidad_autonoma: str, direccion_completa: str,
 ):
     """Actualiza todos los campos de dirección de una parada."""
-    db = await get_db()
-    async with _get_write_lock():
+    async with _write_transaction() as db:
         await db.execute(
             """
             UPDATE paradas
@@ -569,42 +583,51 @@ async def update_parada_direccion(
             (calle, numero, codigo_postal, municipio, provincia,
              comunidad_autonoma, direccion_completa, codigo),
         )
-        await db.commit()
 
 
 # ---------------------------------------------------------------------------
 # Relaciones parada-línea
 # ---------------------------------------------------------------------------
 
-async def save_paradas_lineas_batch(relaciones: List[dict]):
-    """Guarda las relaciones parada-línea. Borra las existentes primero.
+async def save_paradas_lineas_batch(relaciones: list[dict]):
+    """Reemplaza las relaciones parada-línea por las recibidas.
 
-    El ``DELETE`` global seguido de los ``INSERT`` se ejecuta como una única
-    transacción bajo el lock de escritura: o se reemplaza toda la tabla, o no se
-    toca nada. Esto evita que una caída a mitad de proceso deje la red de
-    relaciones parcialmente borrada.
+    Las lecturas concurrentes usan la misma conexión y, por tanto, ven los
+    cambios aún sin confirmar. Por eso no se vacía la tabla antes de rellenarla:
+    se prepara el nuevo contenido en una tabla temporal, se vuelca encima del
+    actual y solo entonces se borran las relaciones que ya no existen. Entre
+    sentencias, un lector ve como mucho relaciones de más, nunca de menos.
     """
     if not relaciones:
         logger.warning("save_paradas_lineas_batch llamado con lista vacía")
         return
 
-    db = await get_db()
-    async with _get_write_lock():
-        try:
-            await db.execute("DELETE FROM paradas_lineas")
-            for r in relaciones:
-                await db.execute(
-                    """
-                    INSERT OR IGNORE INTO paradas_lineas (parada_codigo, linea_numero, sentido, orden)
-                    VALUES (?, ?, ?, ?)
-                """,
-                    (r["parada_codigo"], r["linea_numero"], r["sentido"], r["orden"]),
-                )
-            await db.commit()
-        except Exception:
-            await db.rollback()
-            logger.exception("Error guardando paradas_lineas, rollback ejecutado")
-            raise
+    async with _write_transaction() as db:
+        await db.execute("DROP TABLE IF EXISTS temp.nuevas_relaciones")
+        await db.execute("""
+            CREATE TEMP TABLE nuevas_relaciones (
+                parada_codigo TEXT, linea_numero TEXT, sentido INTEGER, orden INTEGER,
+                PRIMARY KEY (parada_codigo, linea_numero, sentido)
+            )
+        """)
+        await db.executemany(
+            """
+            INSERT OR IGNORE INTO nuevas_relaciones
+            VALUES (:parada_codigo, :linea_numero, :sentido, :orden)
+            """,
+            relaciones,
+        )
+        await db.execute("""
+            INSERT OR REPLACE INTO paradas_lineas (parada_codigo, linea_numero, sentido, orden)
+            SELECT parada_codigo, linea_numero, sentido, orden FROM nuevas_relaciones
+        """)
+        await db.execute("""
+            DELETE FROM paradas_lineas
+            WHERE (parada_codigo, linea_numero, sentido) NOT IN (
+                SELECT parada_codigo, linea_numero, sentido FROM nuevas_relaciones
+            )
+        """)
+        await db.execute("DROP TABLE nuevas_relaciones")
 
 
 async def parada_exists(codigo: str) -> bool:
@@ -625,15 +648,14 @@ async def linea_exists(linea_numero: str) -> bool:
         return await cursor.fetchone() is not None
 
 
-async def get_lineas_de_parada(parada_codigo: str) -> List[str]:
+async def get_lineas_de_parada(parada_codigo: str) -> list[str]:
     """Obtiene las líneas que pasan por una parada."""
     db = await get_db()
-    async with db.execute(
+    rows = await db.execute_fetchall(
         "SELECT DISTINCT linea_numero FROM paradas_lineas WHERE parada_codigo = ? ORDER BY linea_numero",
         (parada_codigo,),
-    ) as cursor:
-        rows = await cursor.fetchall()
-        return [row[0] for row in rows]
+    )
+    return [row[0] for row in rows]
 
 
 async def get_sentidos_for_parada(parada_codigo: str) -> dict:
@@ -644,22 +666,21 @@ async def get_sentidos_for_parada(parada_codigo: str) -> dict:
         Dict {linea_numero: [sentido, ...]} ej: {"01": [1], "C4": [1, 2]}
     """
     db = await get_db()
-    async with db.execute(
+    rows = await db.execute_fetchall(
         "SELECT linea_numero, sentido FROM paradas_lineas WHERE parada_codigo = ? ORDER BY linea_numero, sentido",
         (parada_codigo,),
-    ) as cursor:
-        rows = await cursor.fetchall()
-        result = {}
-        for linea, sentido in rows:
-            result.setdefault(linea, []).append(sentido)
-        return result
+    )
+    result = {}
+    for linea, sentido in rows:
+        result.setdefault(linea, []).append(sentido)
+    return result
 
 
-async def get_paradas_de_linea(linea_numero: str) -> List[dict]:
+async def get_paradas_de_linea(linea_numero: str) -> list[dict]:
     """Obtiene las paradas de una línea ordenadas por sentido y orden."""
     db = await get_db()
     db.row_factory = aiosqlite.Row
-    async with db.execute(
+    rows = await db.execute_fetchall(
         """
         SELECT
             pl.sentido, pl.orden,
@@ -673,6 +694,5 @@ async def get_paradas_de_linea(linea_numero: str) -> List[dict]:
         ORDER BY pl.sentido, pl.orden
     """,
         (linea_numero,),
-    ) as cursor:
-        rows = await cursor.fetchall()
-        return [dict(row) for row in rows]
+    )
+    return [dict(row) for row in rows]

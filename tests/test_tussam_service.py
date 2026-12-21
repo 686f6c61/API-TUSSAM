@@ -4,12 +4,13 @@ Tests para app/services/tussam.py - Servicio de TUSSAM.
 Mockea las peticiones HTTP para no depender de la API externa.
 """
 
-import pytest
 import asyncio
-import httpx
-from unittest.mock import AsyncMock, patch, MagicMock
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
 
 from app import database
 from app.services.tussam import TussamService
@@ -291,7 +292,7 @@ async def test_get_tiempos_stale_cache_on_upstream_error(service, db_ready):
             }
         ],
     }
-    stale_time = datetime.now(timezone.utc) - timedelta(minutes=5)
+    stale_time = datetime.now(UTC) - timedelta(minutes=5)
 
     async with aiosqlite.connect(database.DATABASE_URL) as conn:
         await conn.execute(

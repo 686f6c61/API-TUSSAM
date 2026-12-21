@@ -6,35 +6,36 @@ Puntos de entrada (endpoints) de la API.
 Expone los servicios de TUSSAM a través de HTTP.
 
 Autor: 686f6c61 (https://github.com/686f6c61)
-Versión: 2.0.0
+Versión: 2.1.0
 Licencia: PolyForm Noncommercial 1.0.0 (uso no comercial)
 """
 
-import os
-import hmac
-import time
 import asyncio
+import hmac
 import logging
-import httpx
+import os
 import re
+import time
 from collections import defaultdict
+from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Query, HTTPException, Request, Depends, Security, Path
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Security
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.security import APIKeyHeader
 from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from contextlib import asynccontextmanager
-from app.services.tussam import tussam_service
+
 from app import database
 from app.env import env_bool, env_csv
 from app.scheduler import start_scheduler, stop_scheduler
+from app.services.tussam import tussam_service
 
 logger = logging.getLogger("tussam.api")
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 DEFAULT_SYNC_API_KEY = "cambia-esta-clave"
 
 
@@ -52,6 +53,9 @@ LINEA_NUMERO_PATTERN = r"^[A-Za-z0-9]{1,8}$"
 # Rutas operativas exentas de rate limiting: los sondeos de salud del
 # balanceador no deben consumir la cuota de nadie.
 RATE_LIMIT_EXEMPT_PATHS = frozenset({"/health"})
+
+# Máximo de tiempos que devuelve /paradas/{codigo}/tiempos.
+MAX_TIEMPOS_PARADA = 10
 
 
 class ParadaOut(BaseModel):
@@ -153,7 +157,10 @@ async def verify_sync_key(api_key: str = Security(api_key_header)):
             status_code=503,
             detail="SYNC_API_KEY insegura",
         )
-    if not api_key or not hmac.compare_digest(api_key, expected):
+    if not api_key or not hmac.compare_digest(
+        # En bytes: con str, compare_digest lanza TypeError si hay caracteres no ASCII.
+        api_key.encode(), expected.encode()
+    ):
         raise HTTPException(status_code=403, detail="API key inválida o ausente")
 
 
@@ -208,10 +215,14 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         """
         peer = request.client.host if request.client else "unknown"
         if peer in TRUSTED_PROXY_IPS:
-            forwarded = request.headers.get("X-Forwarded-For")
-            if forwarded:
-                # El primer valor es el cliente original más cercano al proxy.
-                return forwarded.split(",")[0].strip() or peer
+            # Cada proxy añade por la derecha la IP que se conectó a él, así que lo
+            # que haya a la izquierda pudo escribirlo el propio cliente. La IP
+            # fiable es la primera, desde la derecha, que no sea un proxy nuestro.
+            # Se unen todas las cabeceras porque puede llegar más de una.
+            forwarded = ",".join(request.headers.getlist("X-Forwarded-For"))
+            for ip in reversed([part.strip() for part in forwarded.split(",")]):
+                if ip and ip not in TRUSTED_PROXY_IPS:
+                    return ip
         return peer
 
     def _valid_device_id(self, request: Request) -> str | None:
@@ -262,6 +273,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             stale = [k for k, ts in self.buckets.items() if not ts or now - ts[-1] > self.window]
             for k in stale:
                 del self.buckets[k]
+            # Si aun así se supera el tope (ataque distribuido con cubos activos),
+            # se descartan los menos recientes. Bajar al 90 % evita repetir este
+            # recorrido completo en cada petición posterior.
+            if len(self.buckets) > MAX_BUCKETS:
+                oldest = sorted(self.buckets, key=lambda k: self.buckets[k][-1])
+                for k in oldest[: len(self.buckets) - MAX_BUCKETS * 9 // 10]:
+                    del self.buckets[k]
             self.last_cleanup = now
 
         # Construir la lista de cubos aplicables: siempre la IP; el dispositivo
@@ -332,12 +350,32 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
+def _configure_logging() -> None:
+    """Hace visibles los logs de la aplicación según ``LOG_LEVEL`` (por defecto INFO).
+
+    Uvicorn solo configura sus propios loggers: sin esto, los avisos INFO del
+    scheduler y de los syncs se descartan. ``basicConfig`` no hace nada si quien
+    despliega ya ha configurado el logger raíz.
+    """
+    level = os.getenv("LOG_LEVEL", "INFO").strip().upper()
+    valid = level in logging.getLevelNamesMapping()
+    logging.basicConfig(
+        level=level if valid else "INFO",
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    if not valid:
+        logger.warning("LOG_LEVEL=%r inválido; usando INFO", level)
+    # httpx registra en INFO cada petición saliente; sería ruido en cada consulta.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
     Gestiona el ciclo de vida de la aplicación.
     Se ejecuta al iniciar y al cerrar.
     """
+    _configure_logging()
     await database.init_db()
     start_scheduler()
     yield
@@ -370,13 +408,18 @@ if allowed_hosts:
             allowed_hosts.append(local_host)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 
+app.add_middleware(RateLimitMiddleware)
+# CORS envuelve al rate limiting: si no, los 429 saldrían sin cabeceras CORS (el
+# navegador los mostraría como error de red) y los preflight gastarían cuota.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=env_csv("CORS_ORIGINS", default="" if IS_PRODUCTION else "*"),
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
+    expose_headers=[
+        "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset",
+    ],
 )
-app.add_middleware(RateLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
 
@@ -391,8 +434,8 @@ async def health():
     """Health check para Docker y balanceadores. Verifica DB y estado general.
 
     Devuelve 503 si la base de datos no responde. Si responde pero está vacía
-    (despliegue nuevo sin sync inicial), el estado se degrada a ``no_data`` para
-    que la instancia no reciba tráfico como si estuviera plenamente operativa.
+    (despliegue nuevo sin sync inicial), responde 200 con estado ``no_data``: el
+    contenedor debe seguir vivo para poder lanzar ese primer sync.
     """
     db_ok = await database.db_health()
     if not db_ok:
@@ -532,7 +575,9 @@ async def get_paradas_cercanas_con_tiempos(
             ]
         if sentido is not None:
             tiempos_filtrados = [
-                t for t in tiempos_filtrados if t.get("sentido") == sentido
+                t for t in tiempos_filtrados
+                # None = la línea pasa en ambos sentidos: no se puede descartar.
+                if t.get("sentido") in (sentido, None)
             ]
 
         # Construir datos de la parada (lee directamente de la tabla paradas)
@@ -608,15 +653,18 @@ async def get_parada(
 @app.get(
     "/paradas/{codigo}/tiempos",
     response_model=TiemposParadaOut,
-    response_model_exclude_none=True,
+    # exclude_unset y no exclude_none: `sentido: null` es un valor con significado
+    # (línea en ambos sentidos) y debe llegar al cliente.
+    response_model_exclude_unset=True,
 )
 async def get_tiempos(
     codigo: str = Path(..., pattern=CODIGO_PARADA_PATTERN, description="Código numérico de la parada"),
 ):
     """Obtiene los tiempos de llegada de autobuses a una parada."""
     try:
-        return await tussam_service.get_tiempos_parada(codigo)
-    except (httpx.HTTPError, httpx.TimeoutException) as e:
+        datos = await tussam_service.get_tiempos_parada(codigo)
+        return {**datos, "tiempos": datos["tiempos"][:MAX_TIEMPOS_PARADA]}
+    except httpx.HTTPError as e:
         logger.warning("TUSSAM API error para parada %s: %s", codigo, e)
         parada = await tussam_service.get_parada_by_codigo(codigo)
         if not parada:
