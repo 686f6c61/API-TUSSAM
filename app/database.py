@@ -11,7 +11,7 @@ Gestión de SQLite para almacenar:
 Usa una conexión persistente en modo WAL para mejor rendimiento en lecturas concurrentes.
 
 Autor: 686f6c61 (https://github.com/686f6c61)
-Versión: 2.1.0
+Versión: 2.1.1
 Licencia: PolyForm Noncommercial 1.0.0 (uso no comercial)
 """
 
@@ -435,7 +435,7 @@ def bounding_box(lat: float, lon: float, radio_m: float) -> tuple:
     """
     Caja delimitadora rectangular para un radio dado.
 
-    En lugar de calcular Haversine para las 967 paradas, primero filtramos
+    En lugar de calcular Haversine para las 1.038 paradas, primero filtramos
     por coordenadas (2 comparaciones numéricas vs 6 funciones trigonométricas).
     Esto descarta ~85% de las paradas en una búsqueda típica de 300m.
 
