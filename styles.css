@@ -2201,6 +2201,7 @@ a:focus-visible,
 
 .docs-content {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .docs-content section {
@@ -2272,9 +2273,14 @@ a:focus-visible,
   background: var(--paper);
 }
 
+.docs-table-scroll {
+  margin: 12px 0 18px;
+  overflow-x: auto;
+}
+
 .docs-table {
   width: 100%;
-  margin: 12px 0 18px;
+  overflow-wrap: normal;
   border: 1px solid var(--line);
   border-collapse: collapse;
   font-size: 14px;
@@ -2429,7 +2435,7 @@ a:focus-visible,
 
 @media (max-width: 860px) {
   .docs-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 24px;
   }
 
@@ -2442,7 +2448,8 @@ a:focus-visible,
 
   .docs-sidebar nav {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow-wrap: anywhere;
   }
 
   .docs-h1 {
