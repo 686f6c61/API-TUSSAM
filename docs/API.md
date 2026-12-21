@@ -708,6 +708,10 @@ curl -X POST http://localhost:8080/sync/all \
 }
 ```
 
+Si falla alguna fase, responde `200` con `message: "Sincronización parcial"` y el motivo en la clave correspondiente. Si fallan todas, responde `502` con los motivos en `detail`.
+
+TUSSAM limita la frecuencia de peticiones (`429` con esperas de hasta 60 segundos), así que la sincronización completa puede tardar varios minutos: ajusta el tiempo de espera del cliente y del proxy.
+
 #### `POST /sync/paradas`
 
 Solo sincroniza paradas desde la API de TUSSAM.

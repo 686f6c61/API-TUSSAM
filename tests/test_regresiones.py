@@ -7,6 +7,7 @@ Cada caso reproduce un defecto confirmado en la 2.0.0. El origen se simula con
 
 import asyncio
 import gc
+import sqlite3
 
 import httpx
 import pytest
@@ -132,28 +133,96 @@ async def test_sync_con_origen_roto_devuelve_502(db_ready, client, upstream, mon
     assert client.post(path, headers={"X-API-Key": SYNC_KEY}).status_code == 502
 
 
-async def test_sync_all_con_origen_caido_informa_por_fase(db_ready, client, upstream, monkeypatch):
-    """/sync/all conserva su informe por fases aunque no haya conexión."""
+async def test_sync_all_con_origen_caido_devuelve_502_por_fase(db_ready, client, upstream, monkeypatch):
+    """Si fallan todas las fases, la respuesta es un error y explica cada una."""
     monkeypatch.setenv("SYNC_API_KEY", SYNC_KEY)
     upstream(_caido)
     r = client.post("/sync/all", headers={"X-API-Key": SYNC_KEY})
+    assert r.status_code == 502
+    assert set(r.json()["detail"]) == {"paradas", "lineas", "paradas_lineas"}
+
+
+async def test_sync_no_borra_lineas_con_nodos_ilegibles(db_with_relations, upstream, monkeypatch):
+    """Un 200 sin `result` en nodosLinea es un fallo, no una línea sin paradas."""
+    monkeypatch.setattr(tussam_service, "sync_request_delay_seconds", 0)
+    upstream(lambda req: httpx.Response(200, json=(
+        {"result": {"lineasDisponibles": [{"linea": 1, "labelLinea": "01"}]}}
+        if "/lineas/" in req.url.path else {"error": True}
+    )))
+    with pytest.raises(RuntimeError, match="incompleto"):
+        await tussam_service.sync_paradas_lineas_from_api()
+    assert await database.count_paradas_lineas() == len(db_with_relations)
+
+
+async def test_primera_carga_parcial_se_aborta(db_ready, upstream, monkeypatch):
+    """Sin catálogo previo, una carga con fallos no debe darse por buena."""
+    monkeypatch.setattr(tussam_service, "sync_request_delay_seconds", 0)
+    def handler(req):
+        if "/lineas/" in req.url.path:
+            return httpx.Response(200, json={"result": {"lineasDisponibles": [{"linea": 1}]}})
+        if "/nodosLinea/1/1/" in req.url.path:
+            return httpx.Response(200, json={"result": [
+                {"codigo": 43, "posicion": {"latitudE6": 37389663, "longitudE6": -5984265}},
+            ]})
+        return httpx.Response(404)
+    upstream(handler)
+    with pytest.raises(RuntimeError, match="Primera carga"):
+        await tussam_service.sync_paradas_from_api()
+    assert await database.count_paradas() == 0
+
+
+ILEGIBLES = [
+    httpx.Response(200, text="<html>"),
+    httpx.Response(200, json=[]),
+    httpx.Response(200, json={"error": True}),
+    httpx.Response(200, json={"result": {"lineasCoincidentes": [None]}}),
+    httpx.Response(200, json={"result": {"lineasCoincidentes": [
+        {"labelLinea": "01", "estimaciones": [None, {"segundos": "120"}]},
+    ]}}),
+]
+
+
+@pytest.mark.parametrize("response", ILEGIBLES)
+async def test_respuesta_ilegible_es_unavailable(db_with_paradas, client, upstream, response):
+    """«No lo sabemos» no debe presentarse como «no hay buses»."""
+    upstream(lambda req: response)
+    r = client.get("/paradas/43/tiempos")
     assert r.status_code == 200
-    assert r.json()["message"] == "Sincronización parcial"
-    assert r.json()["lineas"].startswith("error:")
+    assert r.json()["upstream_status"] == "unavailable"
+    geo = client.get("/cercanas?lat=37.389663&lon=-5.984265&max_paradas=1&formato=geojson").json()
+    assert geo["features"][0]["properties"]["tiempos_status"] == "unavailable"
 
 
-@pytest.mark.parametrize("payload", [
+@pytest.mark.parametrize("result", [
     [],
-    {"result": {"descripcion": None, "posicion": None, "lineasCoincidentes": None}},
-    {"result": {"lineasCoincidentes": [{"labelLinea": "01", "estimaciones": None}]}},
-    {"result": {"lineasCoincidentes": [{"labelLinea": "01", "estimaciones": [{"segundos": "x"}]}]}},
+    {"descripcion": None, "posicion": None, "lineasCoincidentes": None},
+    {"lineasCoincidentes": [{"labelLinea": "01", "estimaciones": None}]},
 ])
-async def test_tiempos_malformados_no_provocan_500(db_with_paradas, client, upstream, payload):
-    """Un payload inesperado equivale a «sin tiempos»."""
-    upstream(lambda req: httpx.Response(200, json=payload))
+async def test_ausencia_de_buses_es_una_respuesta_valida(db_with_paradas, client, upstream, result):
+    """Los campos opcionales nulos equivalen a «sin buses»."""
+    upstream(lambda req: httpx.Response(200, json={"result": result}))
     r = client.get("/paradas/43/tiempos")
     assert r.status_code == 200
     assert r.json()["tiempos"] == []
+    assert "upstream_status" not in r.json()
+
+
+async def test_campos_nulos_se_normalizan(db_with_paradas, client, upstream):
+    """Un color nulo o una etiqueta numérica no deben romper la validación."""
+    upstream(lambda req: httpx.Response(200, json={"result": {"lineasCoincidentes": [
+        {"labelLinea": 1, "color": None, "estimaciones": [{"segundos": 60}]},
+    ]}}))
+    tiempo = client.get("/paradas/43/tiempos").json()["tiempos"][0]
+    assert (tiempo["linea"], tiempo["color"]) == ("1", "#000000")
+
+
+async def test_fallo_de_cache_no_impide_responder(db_with_paradas, client, upstream, monkeypatch):
+    """Con el disco lleno se sirven igualmente los tiempos recién obtenidos."""
+    async def _lleno(*args):
+        raise sqlite3.OperationalError("database or disk is full")
+    monkeypatch.setattr(database, "save_tiempos_cache", _lleno)
+    upstream(_tiempos)
+    assert len(client.get("/paradas/43/tiempos").json()["tiempos"]) == 10
 
 
 # ── Contrato documentado ─────────────────────────────────────────────
@@ -216,6 +285,26 @@ async def test_lecturas_durante_el_reemplazo_nunca_ven_huecos(db_with_relations)
     await tarea
     assert await database.get_lineas_de_parada("252") == []
     assert await database.count_paradas_lineas() == len(nuevas)
+
+
+async def test_reemplazo_con_una_lectura_abierta(db_with_relations):
+    """Un cursor abierto en la misma conexión no debe bloquear el sync."""
+    db = await database.get_db()
+    async with db.execute("SELECT codigo FROM paradas") as cursor:
+        await cursor.fetchone()
+        for _ in range(2):  # La segunda vez, la tabla temporal ya existe.
+            await database.save_paradas_lineas_batch(
+                [{"parada_codigo": "44", "linea_numero": "01", "sentido": 1, "orden": 1}]
+            )
+    assert await database.get_lineas_de_parada("44") == ["01"]
+
+
+async def test_reemplazo_conserva_lineas_no_recibidas(db_with_relations):
+    """Una línea que TUSSAM no lista en ese momento conserva sus paradas."""
+    await database.save_paradas_lineas_batch(
+        [{"parada_codigo": "44", "linea_numero": "01", "sentido": 1, "orden": 1}]
+    )
+    assert await database.get_lineas_de_parada("43") == ["C4"]
 
 
 # ── Scheduler ────────────────────────────────────────────────────────

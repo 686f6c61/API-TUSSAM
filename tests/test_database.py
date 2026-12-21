@@ -150,16 +150,13 @@ async def test_get_paradas_de_linea(db_with_relations):
 
 @pytest.mark.asyncio
 async def test_save_paradas_lineas_batch_replaces(db_with_relations):
-    """save_paradas_lineas_batch borra las existentes antes de insertar."""
+    """El lote sustituye las relaciones de sus líneas y respeta las demás."""
     nuevas = [
         {"parada_codigo": "44", "linea_numero": "C4", "sentido": 2, "orden": 0},
     ]
     await database.save_paradas_lineas_batch(nuevas)
-    # Las relaciones anteriores deben haber desaparecido
-    lineas_43 = await database.get_lineas_de_parada("43")
-    assert lineas_43 == []
-    lineas_44 = await database.get_lineas_de_parada("44")
-    assert lineas_44 == ["C4"]
+    assert await database.get_lineas_de_parada("43") == ["01"]  # Pierde solo la C4.
+    assert await database.get_lineas_de_parada("44") == ["01", "C4"]
 
 
 # ── Haversine ────────────────────────────────────────────────────────

@@ -43,7 +43,7 @@ _db: aiosqlite.Connection | None = None
 # aiosqlite serializa las sentencias en un único hilo, pero la conexión comparte
 # una transacción implícita entre todas las corrutinas. Sin este lock, un
 # `commit()` de una petición cualquiera puede confirmar a medias una transacción
-# multi-sentencia en curso (p. ej. el DELETE + INSERT de las relaciones
+# multi-sentencia en curso (p. ej. el reemplazo de las relaciones
 # parada-línea), dejando la base de datos en un estado parcial imposible de
 # revertir. Serializar toda escritura bajo un único lock garantiza que cada
 # transacción completa sea atómica frente a las demás.
@@ -103,10 +103,6 @@ def _now_iso() -> str:
 async def get_db() -> aiosqlite.Connection:
     """
     Devuelve la conexión persistente a SQLite (singleton).
-
-    Las consultas de varias filas deben usar ``execute_fetchall``: con ``execute``
-    y ``fetchall`` por separado, una escritura puede colarse entre ambos y alterar
-    las filas de un cursor abierto (se han visto columnas a ``None``).
     
     Se crea una sola vez al iniciar la aplicación y se reutiliza en todas
     las queries. Esto evita el coste de abrir/cerrar conexiones por petición.
@@ -114,6 +110,10 @@ async def get_db() -> aiosqlite.Connection:
     SQLite en modo WAL (Write-Ahead Logging) permite lecturas concurrentes
     sin bloquearse entre sí. El busy_timeout de 5s evita errores "database
     is locked" cuando coinciden una escritura y una lectura.
+
+    Las consultas de varias filas deben usar ``execute_fetchall``: con ``execute``
+    y ``fetchall`` por separado, una escritura puede colarse entre ambos y alterar
+    las filas de un cursor abierto (se han visto columnas a ``None``).
     """
     global _db
     if _db is None:
@@ -597,19 +597,24 @@ async def save_paradas_lineas_batch(relaciones: list[dict]):
     se prepara el nuevo contenido en una tabla temporal, se vuelca encima del
     actual y solo entonces se borran las relaciones que ya no existen. Entre
     sentencias, un lector ve como mucho relaciones de más, nunca de menos.
+
+    Solo se borran relaciones de las líneas recibidas: TUSSAM lista únicamente las
+    que están en servicio, así que la ausencia de una línea no implica su baja.
     """
     if not relaciones:
         logger.warning("save_paradas_lineas_batch llamado con lista vacía")
         return
 
     async with _write_transaction() as db:
-        await db.execute("DROP TABLE IF EXISTS temp.nuevas_relaciones")
+        # Se vacía en vez de usar DROP: SQLite rechaza el DROP («database table is
+        # locked») si otra corrutina tiene una lectura abierta en esta conexión.
         await db.execute("""
-            CREATE TEMP TABLE nuevas_relaciones (
+            CREATE TEMP TABLE IF NOT EXISTS nuevas_relaciones (
                 parada_codigo TEXT, linea_numero TEXT, sentido INTEGER, orden INTEGER,
                 PRIMARY KEY (parada_codigo, linea_numero, sentido)
             )
         """)
+        await db.execute("DELETE FROM nuevas_relaciones")
         await db.executemany(
             """
             INSERT OR IGNORE INTO nuevas_relaciones
@@ -623,11 +628,11 @@ async def save_paradas_lineas_batch(relaciones: list[dict]):
         """)
         await db.execute("""
             DELETE FROM paradas_lineas
-            WHERE (parada_codigo, linea_numero, sentido) NOT IN (
+            WHERE linea_numero IN (SELECT linea_numero FROM nuevas_relaciones)
+            AND (parada_codigo, linea_numero, sentido) NOT IN (
                 SELECT parada_codigo, linea_numero, sentido FROM nuevas_relaciones
             )
         """)
-        await db.execute("DROP TABLE nuevas_relaciones")
 
 
 async def parada_exists(codigo: str) -> bool:

@@ -15,6 +15,7 @@ import hmac
 import logging
 import os
 import re
+import sqlite3
 import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
@@ -220,7 +221,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             # fiable es la primera, desde la derecha, que no sea un proxy nuestro.
             # Se unen todas las cabeceras porque puede llegar más de una.
             forwarded = ",".join(request.headers.getlist("X-Forwarded-For"))
-            for ip in reversed([part.strip() for part in forwarded.split(",")]):
+            for part in reversed(forwarded.split(",")):
+                ip = part.strip()
                 if ip and ip not in TRUSTED_PROXY_IPS:
                     return ip
         return peer
@@ -256,6 +258,19 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             else self.window
         )
 
+    def _evict_buckets(self, now: float) -> None:
+        """Elimina los cubos inactivos y, si aún se supera el tope, los menos recientes."""
+        stale = [k for k, ts in self.buckets.items() if not ts or now - ts[-1] > self.window]
+        for k in stale:
+            del self.buckets[k]
+        # En un ataque distribuido todos los cubos están activos. Bajar al 90 % del
+        # tope evita repetir este recorrido completo en cada petición posterior.
+        if len(self.buckets) > MAX_BUCKETS:
+            oldest = sorted(self.buckets, key=lambda k: self.buckets[k][-1])
+            for k in oldest[: len(self.buckets) - MAX_BUCKETS * 9 // 10]:
+                del self.buckets[k]
+        self.last_cleanup = now
+
     async def dispatch(self, request: Request, call_next):
         """
         Aplica el rate limiting combinado (IP + dispositivo) a cada petición.
@@ -270,17 +285,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # Limpieza periódica: eliminar cubos inactivos para no acumular memoria.
         # Se ejecuta cada 5 minutos o si hay más de MAX_BUCKETS cubos (ataque DoS).
         if now - self.last_cleanup > 300 or len(self.buckets) > MAX_BUCKETS:
-            stale = [k for k, ts in self.buckets.items() if not ts or now - ts[-1] > self.window]
-            for k in stale:
-                del self.buckets[k]
-            # Si aun así se supera el tope (ataque distribuido con cubos activos),
-            # se descartan los menos recientes. Bajar al 90 % evita repetir este
-            # recorrido completo en cada petición posterior.
-            if len(self.buckets) > MAX_BUCKETS:
-                oldest = sorted(self.buckets, key=lambda k: self.buckets[k][-1])
-                for k in oldest[: len(self.buckets) - MAX_BUCKETS * 9 // 10]:
-                    del self.buckets[k]
-            self.last_cleanup = now
+            self._evict_buckets(now)
 
         # Construir la lista de cubos aplicables: siempre la IP; el dispositivo
         # solo se añade como límite adicional más estricto.
@@ -774,9 +779,11 @@ async def sync_all():
 
     Reporta el resultado por fase: si una fase falla, las anteriores que ya se
     completaron con éxito conservan su recuento y la fallida se marca con su
-    motivo, en lugar de perder todo el trabajo en un único error.
+    motivo, en lugar de perder todo el trabajo en un único error. Si fallan
+    todas, responde 502 para que un cron no lo dé por bueno.
     """
     resultado: dict = {"message": "Sincronización completa"}
+    errores: dict[str, str] = {}
     async with _sync_guard():
         for clave, accion in (
             ("paradas", tussam_service.sync_paradas_from_api),
@@ -787,9 +794,15 @@ async def sync_all():
                 resultado[clave] = await accion()
             except RuntimeError as e:
                 logger.warning("Sync '%s' abortado: %s", clave, e)
-                resultado[clave] = f"error: {e}"
-                resultado["message"] = "Sincronización parcial"
-    return resultado
+                errores[clave] = f"error: {e}"
+            except sqlite3.Error:
+                logger.exception("Sync '%s': error de base de datos", clave)
+                errores[clave] = "error: fallo de la base de datos"
+    if len(errores) == 3:
+        raise HTTPException(status_code=502, detail=errores)
+    if errores:
+        resultado["message"] = "Sincronización parcial"
+    return resultado | errores
 
 
 @app.post("/sync/paradas-lineas", dependencies=[Depends(verify_sync_key)])
@@ -868,6 +881,9 @@ def _convert_to_geojson(data: dict) -> dict:
                 "nombre": parada["nombre"],
                 "distancia": parada["distancia"],
                 "tiempos": parada.get("tiempos", []),
+                "tiempos_status": parada["tiempos_status"],
+                # Solo presentes si los tiempos proceden de cache antigua.
+                **{k: parada[k] for k in ("stale", "cached_at") if k in parada},
             },
         }
         features.append(feature)

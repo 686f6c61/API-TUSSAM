@@ -83,6 +83,8 @@ async def _run_weekly_sync_locked():
             "Geocodificación OK: %d total, %d ok, %d errores",
             result["total"], result["ok"], result["errors"],
         )
+        if result["errors"]:
+            fallos.append(f"geocodificación ({result['errors']} paradas)")
     except Exception:
         logger.exception("Error en geocodificación")
         fallos.append("geocodificación")

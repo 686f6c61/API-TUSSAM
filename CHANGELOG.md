@@ -25,7 +25,13 @@ Auditoría de seguridad, fiabilidad y cadena de suministro. No hay cambios incom
 - **`/cercanas?lineas=`** ocultaba buses que no estuvieran entre los diez primeros de la parada.
 - **`/cercanas?sentido=`** descartaba los buses con `sentido` nulo, que deben pasar siempre el filtro.
 - **`/paradas/{codigo}/tiempos`** omitía `sentido` cuando su valor era `null`.
-- **Respuestas malformadas de TUSSAM** provocaban `500`; ahora equivalen a «sin tiempos», y en `/sync/*` devuelven `502`.
+- **Respuestas ilegibles de TUSSAM** provocaban `500` o se presentaban como «no hay buses». Ahora se sirve la cache antigua o, si no hay, `unavailable`; en `/sync/*` devuelven `502`.
+- **Pérdida silenciosa de relaciones**: una línea con respuesta ilegible, o que TUSSAM no listara en ese momento, perdía sus paradas aunque el sync se diera por bueno.
+- **Primera carga parcial**: con el catálogo vacío, un sync de paradas con fallos se guardaba como completo.
+- **`/sync/all`** responde `502` con el motivo de cada fase si fallan todas; antes, `500`.
+- **GeoJSON** incluye `tiempos_status`, `stale` y `cached_at`, como ya hacía el formato JSON.
+- **Un fallo al escribir la cache** ya no impide devolver los tiempos obtenidos.
+- **Geocodificación fallida**: el resumen del sync semanal la registra como incidencia.
 - **`429` sin cabeceras CORS**: el navegador lo mostraba como error de red. Además, los preflight ya no consumen cuota.
 - **`SYNC_DAY` inválido** impedía arrancar la API; ahora solo desactiva el scheduler. `SYNC_ENABLED` acepta los mismos valores que el resto de booleanos.
 - **Hora de las consultas a TUSSAM**: se envía en hora de Sevilla y no en la del contenedor.

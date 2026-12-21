@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from app import database
-from app.services.tussam import TussamService
+from app.services.tussam import RespuestaInvalidaError, TussamService
 
 
 @pytest.fixture
@@ -259,7 +259,7 @@ async def test_get_tiempos_result_lista_con_dict(service, db_ready):
 
 @pytest.mark.asyncio
 async def test_get_tiempos_result_malformado(service, db_ready):
-    """Payload inesperado de TUSSAM debe degradar a respuesta vacía."""
+    """Un payload inesperado es un fallo del origen, no una parada sin buses."""
     mock_response = MagicMock()
     mock_response.status_code = 200
     mock_response.json.return_value = {"result": "sin datos"}
@@ -267,10 +267,8 @@ async def test_get_tiempos_result_malformado(service, db_ready):
 
     with patch.object(service.client, "get", new_callable=AsyncMock) as mock_get:
         mock_get.return_value = mock_response
-        result = await service.get_tiempos_parada("253", force_refresh=True)
-
-    assert result["parada"] == "253"
-    assert result["tiempos"] == []
+        with pytest.raises(RespuestaInvalidaError):
+            await service.get_tiempos_parada("253", force_refresh=True)
 
 
 @pytest.mark.asyncio

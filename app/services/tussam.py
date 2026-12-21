@@ -18,6 +18,7 @@ import asyncio
 import json
 import logging
 import math
+import sqlite3
 from datetime import datetime
 from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo
@@ -45,6 +46,14 @@ def _texto(campo: object) -> str:
     """Extrae ``campo["texto"]`` tolerando nulos o tipos inesperados del origen."""
     texto = campo.get("texto") if isinstance(campo, dict) else None
     return texto if isinstance(texto, str) else ""
+
+
+class RespuestaInvalidaError(httpx.HTTPError):
+    """TUSSAM respondió, pero con un contenido que no se puede interpretar.
+
+    Hereda de ``httpx.HTTPError`` para que reciba el mismo trato que un fallo de
+    red (cache antigua o ``unavailable``) y nunca se confunda con «no hay buses».
+    """
 
 
 class TussamService:
@@ -180,7 +189,26 @@ class TussamService:
             raise RuntimeError("TUSSAM devolvió una respuesta no válida") from e
         if not isinstance(lineas, list) or not lineas:
             raise RuntimeError("TUSSAM no devolvió líneas disponibles; se aborta el sync")
+        if not all(isinstance(linea, dict) for linea in lineas):
+            raise RuntimeError("TUSSAM devolvió una respuesta no válida")
         return lineas
+
+    async def _fetch_nodos(self, linea_num: int, sentido: int, fh: str) -> list[dict]:
+        """Obtiene las paradas de una línea en un sentido, en orden de recorrido.
+
+        Raises:
+            httpx.HTTPError: Si el origen falla o la respuesta no trae una lista.
+                Tratar su ausencia como «sin paradas» haría que el sync borrase
+                las relaciones de la línea dándolo por bueno.
+        """
+        resp = await self._get_with_retry(
+            f"{self.base_url}/API/infotus-ui/nodosLinea/{linea_num}/{sentido}/{fh}"
+        )
+        data = resp.json()
+        nodos = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(nodos, list):
+            raise RespuestaInvalidaError("respuesta sin lista de nodos")
+        return nodos
 
     async def sync_paradas_from_api(self) -> int:
         """
@@ -217,10 +245,7 @@ class TussamService:
 
             for sentido in [1, 2]:
                 try:
-                    url_nodos = f"{self.base_url}/API/infotus-ui/nodosLinea/{linea_num}/{sentido}/{fh}"
-                    resp = await self._get_with_retry(url_nodos)
-                    data_nodos = resp.json()
-                    nodos = data_nodos.get("result", [])
+                    nodos = await self._fetch_nodos(linea_num, sentido, fh)
 
                     for nodo in nodos:
                         codigo = str(nodo.get("codigo", ""))
@@ -259,9 +284,18 @@ class TussamService:
             raise RuntimeError(
                 f"Sync de paradas sin resultados ({fallos} fallos de nodos); no se guarda nada"
             )
+        actuales = await db.count_paradas()
+        # En la primera carga no hay catálogo con el que comparar, así que
+        # cualquier fallo deja una red incompleta que nadie detectaría.
+        if fallos and not actuales:
+            raise RuntimeError(
+                f"Primera carga de paradas incompleta ({fallos} fallos de nodos); no se guarda nada"
+            )
+        if fallos:
+            logger.warning("Sync de paradas con %d consultas de nodos fallidas", fallos)
         # Aborta si la foto es sospechosamente parcial (sync en franja de baja
         # actividad), para no refrescar solo un subconjunto del catálogo.
-        self._guard_completeness("paradas", len(todas_paradas), await db.count_paradas())
+        self._guard_completeness("paradas", len(todas_paradas), actuales)
         await db.save_paradas_batch(list(todas_paradas.values()))
         return len(todas_paradas)
 
@@ -387,7 +421,7 @@ class TussamService:
             lineas.append({
                 "numero": str(item.get("labelLinea", "")),
                 "nombre": _texto(item.get("descripcion")),
-                "color": str(item.get("color", "#000000")),
+                "color": str(item.get("color") or "#000000"),
                 "sublinea": item.get("sublinea"),
                 "hora_inicio_ida": ida.get("horaInicio"),
                 "hora_fin_ida": ida.get("horaFin"),
@@ -478,11 +512,10 @@ class TussamService:
             if not linea_num or not label:
                 continue
 
+            relaciones_previas = len(relaciones)
             for sentido in [1, 2]:
                 try:
-                    url_nodos = f"{self.base_url}/API/infotus-ui/nodosLinea/{linea_num}/{sentido}/{fh}"
-                    resp = await self._get_with_retry(url_nodos)
-                    nodos = resp.json().get("result", [])
+                    nodos = await self._fetch_nodos(linea_num, sentido, fh)
 
                     for orden, nodo in enumerate(nodos):
                         codigo = str(nodo.get("codigo", ""))
@@ -498,7 +531,11 @@ class TussamService:
                     logger.warning(f"Error nodos linea {label} sentido {sentido}: {e}")
                 await asyncio.sleep(self.sync_request_delay_seconds)
 
-        # save_paradas_lineas_batch hace DELETE global + reinserción. Si hubo
+            if len(relaciones) == relaciones_previas:
+                fallos += 1
+                logger.warning("La línea %s no tiene paradas en ningún sentido", label)
+
+        # save_paradas_lineas_batch borra las relaciones que no recibe. Si hubo
         # fallos, `relaciones` está incompleta y persistirla borraría las
         # relaciones de las líneas que fallaron. Abortamos para preservar el
         # último estado bueno; la tabla no se toca.
@@ -508,9 +545,9 @@ class TussamService:
                 f"{len(relaciones)} relaciones parciales. No se reemplaza la tabla."
             )
 
-        # Guardián de completitud: esta es la operación destructiva (borra y
-        # reinserta). Si el origen listó pocas líneas activas (franja de baja
-        # actividad), `relaciones` sería una fracción de la red y el DELETE la
+        # Guardián de completitud: esta es la operación destructiva (elimina lo
+        # que no venga en el lote). Si el origen listó pocas líneas activas (franja de baja
+        # actividad), `relaciones` sería una fracción de la red y el reemplazo la
         # dejaría mutilada. Abortamos si no alcanza el mínimo del catálogo actual.
         self._guard_completeness(
             "relaciones parada-línea", len(relaciones), await db.count_paradas_lineas()
@@ -572,11 +609,8 @@ class TussamService:
         try:
             max_retries = 1 if stale else 3
             response = await self._get_with_retry(url, max_retries=max_retries)
-            # Un JSONDecodeError (200 con HTML de Cloudflare, respuesta truncada)
-            # no es un httpx.HTTPError, así que se captura aquí para poder
-            # aplicar el mismo fallback stale que ante un error de red.
-            data = response.json()
-        except (httpx.HTTPError, httpx.TimeoutException, json.JSONDecodeError, ValueError):
+            result_data, cacheable = await self._parse_tiempos(response, codigo_parada)
+        except httpx.HTTPError:
             if stale:
                 logger.warning(
                     "TUSSAM no disponible o respuesta inválida para parada %s; "
@@ -586,9 +620,36 @@ class TussamService:
                 return stale
             raise
 
-        result = self._normalize_tiempos_result(
-            data.get("result") if isinstance(data, dict) else data, codigo_parada
-        )
+        if cacheable:
+            try:
+                await db.save_tiempos_cache(codigo_parada, result_data)
+            except sqlite3.Error:
+                # Los tiempos ya se tienen: un disco lleno no debe impedir servirlos.
+                logger.exception("No se pudo cachear la parada %s", codigo_parada)
+        return result_data
+
+    async def _parse_tiempos(
+        self, response: httpx.Response, codigo_parada: str
+    ) -> tuple[dict, bool]:
+        """Convierte la respuesta de TUSSAM al formato público de tiempos.
+
+        Args:
+            response: Respuesta 200 del origen.
+            codigo_parada: Código de la parada consultada.
+
+        Returns:
+            Los tiempos y si merece la pena cachearlos.
+
+        Raises:
+            RespuestaInvalidaError: Si el contenido no es interpretable.
+        """
+        try:
+            data = response.json()
+        except ValueError as e:  # P. ej. un 200 con HTML de Cloudflare.
+            raise RespuestaInvalidaError("la respuesta no es JSON") from e
+        if not isinstance(data, dict):
+            raise RespuestaInvalidaError("la respuesta no es un objeto JSON")
+        result = self._normalize_tiempos_result(data.get("result"), codigo_parada)
 
         parada_info = _texto(result.get("descripcion"))
         posicion = result.get("posicion") or {}
@@ -599,9 +660,13 @@ class TussamService:
         sentidos_map = await db.get_sentidos_for_parada(codigo_parada)
 
         tiempos = []
+        descartadas = 0
         for linea in lineas:
-            label = linea.get("labelLinea", "")
-            color = linea.get("color", "#000000")
+            if not isinstance(linea, dict):
+                descartadas += 1
+                continue
+            label = str(linea.get("labelLinea") or "")
+            color = str(linea.get("color") or "#000000")
             estimaciones = linea.get("estimaciones") or []
 
             # Resolver sentido para esta línea en esta parada
@@ -613,12 +678,9 @@ class TussamService:
                 # tratáramos como 0 minutos, el bucle la mostraría como "el bus
                 # llega ya" y el orden por tiempo la pondría la primera,
                 # desplazando estimaciones reales. Mejor descartarla.
-                segundos = est.get("segundos")
+                segundos = est.get("segundos") if isinstance(est, dict) else None
                 if not isinstance(segundos, (int, float)):
-                    logger.debug(
-                        "Estimación sin 'segundos' descartada para parada %s (linea %s)",
-                        codigo_parada, label,
-                    )
+                    descartadas += 1
                     continue
                 tiempo_min = int(segundos // 60)
                 destino = _texto(est.get("destino"))
@@ -634,6 +696,13 @@ class TussamService:
                     "sentido": sentido,
                 })
 
+        if descartadas:
+            logger.warning(
+                "Parada %s: %d estimaciones ilegibles descartadas", codigo_parada, descartadas
+            )
+            if not tiempos:
+                raise RespuestaInvalidaError("ninguna estimación es legible")
+
         # latitudE6/longitudE6 ausentes deben quedar como None, no como (0, 0)
         # —que situaría la parada en el golfo de Guinea—.
         lat_e6 = posicion.get("latitudE6")
@@ -648,19 +717,18 @@ class TussamService:
             "tiempos": sorted(tiempos, key=lambda x: x["tiempo_minutos"]),
         }
 
-        # Guardamos en cache. Si la normalización no produjo ni nombre ni
-        # tiempos, el payload del origen era vacío o malformado: no lo cacheamos
-        # para no envenenar la cache con una respuesta falsa "sin buses".
-        if parada_info or result_data["tiempos"]:
-            await db.save_tiempos_cache(codigo_parada, result_data)
-        return result_data
+        # Si no hay ni nombre ni tiempos, el payload venía vacío: no se cachea para
+        # no fijar durante un minuto una respuesta falsa «sin buses».
+        return result_data, bool(parada_info or result_data["tiempos"])
 
     def _normalize_tiempos_result(self, result, codigo_parada: str) -> dict:
         """
         TUSSAM no documenta el contrato y a veces devuelve `result` como lista.
 
-        Para la API pública, una respuesta vacía o malformada debe traducirse en
-        "sin tiempos disponibles" en lugar de propagar un 500 al cliente.
+        Una lista vacía significa «sin tiempos disponibles».
+
+        Raises:
+            RespuestaInvalidaError: Si falta ``result`` o tiene otro tipo.
         """
         if isinstance(result, dict):
             return result
@@ -675,12 +743,7 @@ class TussamService:
                     codigo_parada,
                 )
                 return first
-        logger.warning(
-            "Payload inesperado de TUSSAM para parada %s: %s",
-            codigo_parada,
-            type(result).__name__,
-        )
-        return {}
+        raise RespuestaInvalidaError(f"result inesperado: {type(result).__name__}")
 
     async def _geocode_nominatim_single(
         self, codigo: str, nombre: str, lat: float, lon: float
