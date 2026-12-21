@@ -4,15 +4,16 @@ Tests para app/services/tussam.py - Servicio de TUSSAM.
 Mockea las peticiones HTTP para no depender de la API externa.
 """
 
-import pytest
 import asyncio
-import httpx
-from unittest.mock import AsyncMock, patch, MagicMock
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
 
 from app import database
-from app.services.tussam import TussamService
+from app.services.tussam import RespuestaInvalidaError, TussamService
 
 
 @pytest.fixture
@@ -258,7 +259,7 @@ async def test_get_tiempos_result_lista_con_dict(service, db_ready):
 
 @pytest.mark.asyncio
 async def test_get_tiempos_result_malformado(service, db_ready):
-    """Payload inesperado de TUSSAM debe degradar a respuesta vacía."""
+    """Un payload inesperado es un fallo del origen, no una parada sin buses."""
     mock_response = MagicMock()
     mock_response.status_code = 200
     mock_response.json.return_value = {"result": "sin datos"}
@@ -266,10 +267,8 @@ async def test_get_tiempos_result_malformado(service, db_ready):
 
     with patch.object(service.client, "get", new_callable=AsyncMock) as mock_get:
         mock_get.return_value = mock_response
-        result = await service.get_tiempos_parada("253", force_refresh=True)
-
-    assert result["parada"] == "253"
-    assert result["tiempos"] == []
+        with pytest.raises(RespuestaInvalidaError):
+            await service.get_tiempos_parada("253", force_refresh=True)
 
 
 @pytest.mark.asyncio
@@ -291,7 +290,7 @@ async def test_get_tiempos_stale_cache_on_upstream_error(service, db_ready):
             }
         ],
     }
-    stale_time = datetime.now(timezone.utc) - timedelta(minutes=5)
+    stale_time = datetime.now(UTC) - timedelta(minutes=5)
 
     async with aiosqlite.connect(database.DATABASE_URL) as conn:
         await conn.execute(
@@ -346,6 +345,7 @@ async def test_get_with_retry_success(service):
     """Primera petición exitosa no reintenta."""
     mock_response = MagicMock()
     mock_response.status_code = 200
+    mock_response.headers = {}
     mock_response.raise_for_status = MagicMock()
 
     with patch.object(service.client, "get", new_callable=AsyncMock) as mock_get:
@@ -460,6 +460,7 @@ async def test_sync_paradas_lineas_aborta_si_parcial(service, db_with_relations)
     que generaría muchas menos relaciones que las ya almacenadas.
     """
     service.sync_min_completeness_ratio = 0.8
+    service.sync_request_delay_seconds = 0
     respuesta = MagicMock()
     respuesta.status_code = 200
     respuesta.headers = {}

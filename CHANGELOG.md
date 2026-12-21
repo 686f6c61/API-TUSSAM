@@ -6,6 +6,48 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) y el v
 
 ---
 
+## [2.1.0] - 2026-12-21
+
+Auditoría de seguridad, fiabilidad y cadena de suministro. No hay cambios incompatibles: las diferencias en las respuestas corrigen desviaciones respecto a lo ya documentado en `docs/API.md`.
+
+### Seguridad
+
+- **Límite por IP eludible tras un proxy**: se tomaba el primer valor de `X-Forwarded-For`, que escribe el propio cliente. Ahora se toma la primera IP desde la derecha que no sea un proxy de confianza.
+- **Cupo compartido**: `/paradas/{codigo}/tiempos` responde `404` a las paradas que no están en el catálogo sin consultar TUSSAM, para que los códigos inventados no agoten las peticiones de todos.
+- **Memoria acotada**: los locks por parada se liberan al dejar de usarse y los cubos de rate limiting respetan su tope también cuando todos están activos.
+- **`X-API-Key` con caracteres no ASCII** devolvía `500`; ahora `403`.
+- **Imagen**: Python 3.14, construcción multietapa sin `pip` ni `setuptools`, código propiedad de root y dependencias instaladas desde `uv.lock` con hashes. Compose añade sistema de solo lectura y elimina capacidades.
+- **CI**: acciones fijadas por SHA, análisis con Trivy que bloquea la publicación, SBOM y procedencia, y reconstrucción semanal. Dependabot vigila dependencias, acciones e imagen base.
+
+### Corregido
+
+- **Los syncs no podían completarse**: TUSSAM bloquea la IP 10 minutos al superar unas 10 peticiones por minuto, y el sync hacía unas 200 casi seguidas. Con el nuevo ritmo, una sincronización real completa termina en 13 minutos sin bloqueos. Ahora el ritmo de salida está acotado (`TUSSAM_MAX_REQUESTS_PER_MINUTE`), la pausa por defecto pasa de 0,2 a 8 segundos y la red se recorre una sola vez para paradas y relaciones.
+- **El bloqueo de TUSSAM se prolongaba**: `Retry-After: 600` se recortaba a 60 segundos y se reintentaba dentro del bloqueo. Ahora no se consulta hasta que vence; mientras, se sirve la cache antigua o `unavailable`.
+- **Lecturas corruptas durante un sync**: una consulta simultánea podía devolver filas con valores nulos o una red a medio reemplazar.
+- **Transacciones fallidas sin revertir**: la siguiente escritura las confirmaba a medias.
+- **`/cercanas?lineas=`** ocultaba buses que no estuvieran entre los diez primeros de la parada.
+- **`/cercanas?sentido=`** descartaba los buses con `sentido` nulo, que deben pasar siempre el filtro.
+- **`/paradas/{codigo}/tiempos`** omitía `sentido` cuando su valor era `null`.
+- **Respuestas ilegibles de TUSSAM** provocaban `500` o se presentaban como «no hay buses». Ahora se sirve la cache antigua o, si no hay, `unavailable`; en `/sync/*` devuelven `502`.
+- **Pérdida silenciosa de relaciones**: una línea con respuesta ilegible, o que TUSSAM no listara en ese momento, perdía sus paradas aunque el sync se diera por bueno.
+- **Primera carga parcial**: con el catálogo vacío, un sync de paradas con fallos se guardaba como completo.
+- **`/sync/all`** responde `502` con el motivo de cada fase si fallan todas; antes, `500`.
+- **GeoJSON** incluye `tiempos_status`, `stale` y `cached_at`, como ya hacía el formato JSON.
+- **Un fallo al escribir la cache** ya no impide devolver los tiempos obtenidos.
+- **Geocodificación fallida**: el resumen del sync semanal la registra como incidencia.
+- **`429` sin cabeceras CORS**: el navegador lo mostraba como error de red. Además, los preflight ya no consumen cuota.
+- **`SYNC_DAY` inválido** impedía arrancar la API; ahora solo desactiva el scheduler. `SYNC_ENABLED` acepta los mismos valores que el resto de booleanos.
+- **Hora de las consultas a TUSSAM**: se envía en hora de Sevilla y no en la del contenedor.
+- **Logs de la aplicación**: los de nivel INFO se descartaban. Nueva variable `LOG_LEVEL`.
+- **Publicación de la imagen**: llevaba bloqueada desde agosto de 2026 porque el CI instalaba `ruff` sin fijar versión ni reglas.
+
+### Añadido
+
+- Documentación revisada por completo: capacidad real que impone TUSSAM, códigos `409` y `502`, endpoints y variables que faltaban, y el valor `viaje_incompleto` de `atributos`.
+- Etiquetas `latest` y soporte `arm64` en la imagen, y `HEALTHCHECK` incluido en ella.
+
+---
+
 ## [2.0.0] - 2026-07-17
 
 Versión mayor: endurecimiento para producción tras una auditoría de seguridad, escalabilidad, arquitectura y fiabilidad, más una web de presentación, documentación y mapa de paradas. Se sube a `2.0.0` (y no a `1.1.0`) porque incluye cambios incompatibles en el contrato de la API y en la licencia.

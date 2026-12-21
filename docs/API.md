@@ -29,7 +29,7 @@ flowchart LR
     end
 
     T -->|"sync semanal"| DB
-    N -->|"script standalone"| DB
+    N -->|"tras cada sync"| DB
     App -->|"GET /cercanas"| API
     Web -->|"GET /paradas"| API
     CLI -->|"GET /lineas"| API
@@ -89,53 +89,26 @@ El contenedor expone el puerto **8081** (configurable en `docker-compose.yml`).
 
 La base de datos SQLite incluida (`data/tussam.db`) ya contiene 967 paradas, 49 lineas y 1,756 relaciones. No es necesario ejecutar sync la primera vez.
 
-**docker-compose.yml** de referencia:
-
-```yaml
-version: '3.8'
-
-services:
-  tussam:
-    build: .
-    container_name: tussam-api
-    ports:
-      - "8081:8080"
-    volumes:
-      - ./data:/app/data          # persistir la DB fuera del contenedor
-    environment:
-      - SYNC_ENABLED=true          # scheduler semanal activo
-      - SYNC_DAY=sun               # sincronizar los domingos
-      - SYNC_HOUR=4                # a las 04:00 UTC
-      - SYNC_MINUTE=0
-      - SYNC_API_KEY=${SYNC_API_KEY:?Define SYNC_API_KEY antes de arrancar}
-      - CORS_ORIGINS=${CORS_ORIGINS:-*}
-      - ENABLE_DOCS=${ENABLE_DOCS:-true}
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-    restart: unless-stopped
-```
+La configuracion completa y las decisiones de seguridad del contenedor estan en la [guia de Docker](docker.md).
 
 ### Sin Docker
 
 ```bash
-# Instalar dependencias
-pip install -e .
+# Instalar las versiones exactas de uv.lock (requiere uv)
+uv sync
 
 # Configurar API key para endpoints de administracion
 export SYNC_API_KEY=$(openssl rand -hex 32)
 
 # Arrancar servidor de desarrollo
-uvicorn app.main:app --reload --port 8080
+uv run uvicorn app.main:app --reload --port 8080
 
 # Arrancar en produccion
 export APP_ENV=production
 export ENABLE_DOCS=false
 export CORS_ORIGINS=https://tu-dominio.example
 export ALLOWED_HOSTS=tu-dominio.example
-uvicorn app.main:app --host 0.0.0.0 --port 8080
+uv run uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```
 
 ### Verificar el despliegue
@@ -143,7 +116,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```bash
 # Health check
 curl http://localhost:8080/health
-# {"status":"ok","paradas_en_db":967}
+# {"status":"ok","db":"connected","paradas_en_db":967,"version":"2.1.0"}
 
 # Paradas cercanas a Puerta de Carmona
 curl "http://localhost:8080/cercanas?lat=37.3886&lon=-5.9850&max_paradas=1"
@@ -175,12 +148,12 @@ La API key se configura con la variable de entorno `SYNC_API_KEY`. Si no se conf
 
 ## Rate Limiting
 
-Dos niveles de limitacion:
+Dos limites que se aplican **de forma conjunta**: se responde `429` si se supera cualquiera de los dos.
 
-| Identificacion | Limite | Cuando se usa |
+| Identificacion | Limite | Cuando se aplica |
 |----------------|--------|---------------|
-| Header `X-Device-ID` | **60 req/min** | Si el cliente envia el header (max 64 caracteres) |
-| IP del cliente | **300 req/min** | Fallback si no hay `X-Device-ID` |
+| Header `X-Device-ID` | **60 req/min** | Ademas del limite por IP, si el cliente envia el header (max 64 caracteres) |
+| IP del cliente | **300 req/min** | Siempre |
 
 El limite por IP es generoso porque muchos dispositivos pueden compartir IP (CGNAT, iCloud Private Relay, WiFi compartida).
 
@@ -196,7 +169,7 @@ Cuando se excede el limite, la API devuelve:
 HTTP 429 Too Many Requests
 Retry-After: 60
 
-{"detail": "Demasiadas peticiones. Maximo 60/min."}
+{"detail": "Demasiadas peticiones. Máximo 60/min."}
 ```
 
 ### Cabeceras de Rate Limit en cada respuesta
@@ -208,6 +181,10 @@ Todas las respuestas incluyen cabeceras con el estado actual del rate limit:
 | `X-RateLimit-Limit` | Límite máximo: 60 (dispositivo) o 300 (IP) |
 | `X-RateLimit-Remaining` | Peticiones restantes en la ventana actual |
 | `X-RateLimit-Reset` | Segundos restantes hasta reiniciar la ventana |
+
+Estas cabeceras y `Retry-After` son legibles desde JavaScript en el navegador (`Access-Control-Expose-Headers`).
+
+Este limite protege la API, pero **no equivale a la capacidad real de refresco**: TUSSAM admite unas 10 peticiones por minuto y por IP, compartidas entre todos los clientes de la instancia. Ver [Fuentes de datos](#fuentes-de-datos).
 
 El limitador incluido es local al proceso. En despliegues con varios workers o réplicas, aplica también límites en el proxy, CDN o balanceador.
 
@@ -225,24 +202,17 @@ Esta API actúa como proxy de la API interna de TUSSAM (`reddelineas.tussam.es`)
 | `segundos` | int | Segundos hasta llegada a la parada |
 | `distancia` | int | Distancia en metros del bus a la parada |
 | `destino.texto` | string | Nombre de la parada de destino final |
-| `atributos` | array | Lista de características del bus (hoy vacío `[]`) |
+| `atributos` | array | Avisos o características del viaje, casi siempre vacío `[]` |
 
 ### Campo `atributos`
 
-El campo `atributos` es un array de strings reservado para características del vehículo. En todas las pruebas realizadas (mayo 2026) aparece vacío. Cuando TUSSAM lo active, podría contener:
+El campo `atributos` es un array de strings que TUSSAM no documenta y que esta API reenvía sin modificar. Casi siempre llega vacío. El único valor observado hasta ahora (diciembre de 2026) es:
 
-| Valor potencial | Significado |
-|-----------------|-------------|
-| `pisoBajo` | Bus de piso bajo (sin escaleras) |
-| `rampa` | Rampa para silla de ruedas |
-| `wifi` | Conexión WiFi a bordo |
-| `articulado` | Bus articulado (2 vagones) |
-| `hibrido` | Motor híbrido o eléctrico |
-| `aireAcondicionado` | Climatización |
-| `pantalla` | Pantalla informativa interior |
-| `sonoro` | Avisos sonoros de próxima parada |
+| Valor | Interpretación |
+|-------|----------------|
+| `viaje_incompleto` | El autobús no completa el recorrido; `destino` indica dónde termina |
 
-Nuestra API captura y expone este campo. El día que TUSSAM lo active, aparecerá automáticamente.
+Los clientes deben tolerar valores desconocidos: TUSSAM puede añadir otros en cualquier momento.
 
 ### Campos por línea
 
@@ -352,6 +322,8 @@ curl "http://localhost:8080/cercanas?lat=37.3891&lon=-5.9845&max_paradas=2&beari
 | `bearing_diff` | int / null | Diferencia angular con el bearing del usuario |
 | `calle` | string | Calle de la parada (vacio si no geocodificada) |
 | `direccion_completa` | string | "Calle Numero" formateado |
+| `tiempos_status` | string | `ok`, `unavailable` o `error` (ver mas abajo) |
+| `stale`, `cached_at` | bool, string / ausentes | Solo si los tiempos proceden de cache antigua |
 | `tiempos` | array | Buses en camino (maximo **5** por parada) |
 | `mapa_url` | string / ausente | URL de OpenStreetMap (solo si `incluir_mapa=true`) |
 
@@ -363,12 +335,14 @@ curl "http://localhost:8080/cercanas?lat=37.3891&lon=-5.9845&max_paradas=2&beari
 | `color` | string | Color hex de la linea |
 | `tiempo_minutos` | int | Minutos hasta la llegada. Puede ser **negativo** (-30 = bus en la parada) |
 | `destino` | string | Nombre del destino final |
-| `distancia_metros` | int | Distancia del bus a la parada |
+| `distancia_metros` | int / null | Distancia del bus a la parada |
+| `vehiculo` | int / null | Identificador del autobus |
+| `atributos` | array | Avisos del viaje (ej: `viaje_incompleto`) |
 | `sentido` | int / null | `1` (ida), `2` (vuelta), `null` si la parada tiene esa linea en ambos sentidos |
 
 **Comportamiento importante:**
 
-- Si TUSSAM esta caida, `/cercanas` **siempre devuelve 200**. Cada parada incluye `tiempos_status` para distinguir los casos: `ok` (consulta correcta; la lista vacia significa que no vienen buses), `unavailable` (el origen no respondio y no habia cache) o `error` (fallo inesperado).
+- Si TUSSAM esta caida, `/cercanas` **siempre devuelve 200**. Cada parada incluye `tiempos_status` para distinguir los casos: `ok` (consulta correcta; la lista vacia significa que no vienen buses), `unavailable` (el origen no respondio, respondio algo ilegible o se agoto su cupo, y no habia cache) o `error` (fallo inesperado).
 - Cuando los tiempos provienen de cache antigua, la parada añade `stale: true` y `cached_at` con el instante de la ultima consulta buena.
 - Los tiempos se cachean **1 minuto**. Peticiones repetidas en ese intervalo no golpean la API de TUSSAM.
 - Las peticiones simultaneas a una misma parada comparten una sola llamada saliente, y las de distintas paradas se resuelven en paralelo.
@@ -536,7 +510,7 @@ curl http://localhost:8080/paradas/889/tiempos
 
 - Maximo **10** tiempos por parada, ordenados por `tiempo_minutos` ascendente.
 - `tiempo_minutos` puede ser **negativo** (ej: -30 indica bus ya en la parada o proximo a salir).
-- `sentido`: `null` cuando la parada tiene esa linea en ambos sentidos (~15% de los casos). Usar el campo `destino` para distinguir.
+- `sentido`: `null` cuando la parada tiene esa linea en ambos sentidos o la relacion aun no esta sincronizada. Usar el campo `destino` para distinguir.
 - Si TUSSAM falla y existe cache reciente pero expirada, la respuesta incluye `stale: true` y `cached_at`.
 - Si TUSSAM falla y no hay cache utilizable, la respuesta sigue siendo `200` con `tiempos: []`, `upstream_status: "unavailable"` y `upstream_detail`. Esto evita que una app falle por una caída o bloqueo temporal de upstream.
 
@@ -558,7 +532,7 @@ curl http://localhost:8080/paradas/889/tiempos
 
 | Codigo | Cuando |
 |--------|--------|
-| 404 | Parada con ese codigo no existe |
+| 404 | La parada no esta en el catalogo (no se llega a consultar TUSSAM) |
 | 500 | Error inesperado interno |
 
 > **Nota:** igual que `/cercanas`, este endpoint evita propagar errores operativos de TUSSAM al cliente. La disponibilidad de upstream se comunica en el cuerpo de la respuesta.
@@ -660,7 +634,7 @@ curl http://localhost:8080/health
   "status": "ok",
   "db": "connected",
   "paradas_en_db": 967,
-  "version": "1.0.4"
+  "version": "2.1.0"
 }
 ```
 
@@ -681,7 +655,7 @@ curl http://localhost:8080/
 ```
 
 ```json
-{"message": "TUSSAM API", "version": "1.0.4", "docs": "/docs"}
+{"message": "TUSSAM API", "version": "2.1.0", "docs": "/docs"}
 ```
 
 ---
@@ -707,6 +681,10 @@ curl -X POST http://localhost:8080/sync/all \
   "paradas_lineas": 1756
 }
 ```
+
+Si falla alguna fase, responde `200` con `message: "Sincronización parcial"` y el motivo en la clave correspondiente. Si fallan todas, responde `502` con los motivos en `detail`.
+
+La sincronización completa hace unas 100 peticiones y tarda alrededor de 13 minutos, porque TUSSAM bloquea la IP durante 10 minutos si se superan unas 10 peticiones por minuto. Ajusta el tiempo de espera del cliente y del proxy. Si la IP ya está bloqueada, responde `502` e indica cuántos segundos faltan.
 
 #### `POST /sync/paradas`
 
@@ -761,6 +739,8 @@ La sincronización usa Nominatim (OpenStreetMap) con rate limiting automático (
 | Codigo | Cuando |
 |--------|--------|
 | 403 | `X-API-Key` ausente o incorrecta |
+| 409 | Ya hay una sincronizacion en curso |
+| 502 | TUSSAM no responde, ha limitado la IP o ha devuelto datos incompletos. No se modifica el catalogo |
 | 503 | `SYNC_API_KEY` no está configurada o usa un valor de ejemplo |
 
 ---
@@ -871,7 +851,8 @@ curl "http://localhost:8080/cercanas?lat=37.3891&lon=-5.9845&formato=geojson"
             "distancia_metros": 783,
             "sentido": 1
           }
-        ]
+        ],
+        "tiempos_status": "ok"
       }
     }
   ]
@@ -881,7 +862,7 @@ curl "http://localhost:8080/cercanas?lat=37.3891&lon=-5.9845&formato=geojson"
 **Diferencias con formato JSON:**
 
 - `coordinates` sigue el estandar GeoJSON: **[longitud, latitud]** (lon primero).
-- `properties` solo incluye: `codigo`, `nombre`, `distancia`, `tiempos`.
+- `properties` solo incluye: `codigo`, `nombre`, `distancia`, `tiempos`, `tiempos_status` y, si los datos son de cache antigua, `stale` y `cached_at`.
 - No incluye: `bearing`, `bearing_diff`, `calle`, `direccion_completa`, `mapa_url`, `latitud`, `longitud`.
 - El envelope `ubicacion` no existe en GeoJSON.
 
@@ -895,10 +876,12 @@ Compatible con librerias de mapas como Leaflet, Mapbox GL y OpenLayers.
 |--------|-------------|---------------|
 | 400 | Parametro invalido | lat/lon fuera de rango, bearing fuera de [0,360], sentido != 1 o 2, formato no soportado |
 | 403 | No autorizado | Endpoint de sync sin `X-API-Key` o con clave incorrecta |
-| 404 | No encontrado | `GET /paradas/{codigo}` con codigo inexistente |
+| 404 | No encontrado | `GET /paradas/{codigo}` y `GET /paradas/{codigo}/tiempos` con codigo inexistente |
+| 409 | Conflicto | Endpoint de sync con otra sincronizacion en curso |
 | 422 | Validacion fallida | Parametro fuera de rango (radio > 2000, max_paradas > 10, bearing_tolerance > 180, tiempo_max < 0) |
 | 429 | Rate limit excedido | Mas de 60 req/min por dispositivo o 300 req/min por IP |
 | 500 | Error interno | Error inesperado en `GET /paradas/{codigo}/tiempos` |
+| 502 | Fallo del origen | Endpoint de sync cuando TUSSAM falla, limita la IP o devuelve datos incompletos |
 | 503 | Servicio no disponible | Base de datos no accesible o endpoints de sync sin `SYNC_API_KEY` configurada |
 
 Todas las respuestas de error siguen el formato:
@@ -996,7 +979,8 @@ lineas = httpx.get(f"{BASE}/paradas/889/lineas", headers=HEADERS).json()
 print(f"Parada 889: lineas {', '.join(lineas)}")
 
 # Sync (requiere API key)
-r = httpx.post(f"{BASE}/sync/all", headers={"X-API-Key": "tu-clave"})
+# Tarda unos 13 minutos: sin ampliar el timeout, httpx corta a los 5 segundos
+r = httpx.post(f"{BASE}/sync/all", headers={"X-API-Key": "tu-clave"}, timeout=1800)
 print(r.json())
 ```
 
@@ -1088,13 +1072,13 @@ if let paradas = result["paradas"] as? [[String: Any]] {
 
 La API incluye un scheduler integrado (APScheduler) que sincroniza datos automaticamente.
 
-**Configuracion por defecto:** cada domingo a las 04:00 UTC.
+**Configuracion por defecto:** cada domingo a las 11:00 UTC.
 
 | Variable | Default | Descripcion |
 |----------|---------|-------------|
 | `SYNC_ENABLED` | `true` | Activar/desactivar el scheduler |
 | `SYNC_DAY` | `sun` | Dia (mon, tue, wed, thu, fri, sat, sun) |
-| `SYNC_HOUR` | `4` | Hora UTC (0-23) |
+| `SYNC_HOUR` | `11` | Hora UTC (0-23) |
 | `SYNC_MINUTE` | `0` | Minuto (0-59) |
 
 El scheduler ejecuta automaticamente:
@@ -1104,7 +1088,7 @@ El scheduler ejecuta automaticamente:
 3. Sync de relaciones parada-linea
 4. Geocodificacion de paradas nuevas (Nominatim)
 
-Si la fase 1 (paradas) falla, se aborta todo el sync. Las fases 2-4 son independientes: si una falla, las demas continuan.
+Las fases 1 a 3 comparten un unico recorrido de la red (unas 100 peticiones, 13 minutos). Si la fase 1 (paradas) falla, se aborta todo el sync. Las fases 2-4 son independientes: si una falla, las demas continuan.
 
 Para desactivar: `SYNC_ENABLED=false`.
 
@@ -1127,16 +1111,19 @@ TUSSAM/
 │   └── tussam.db             # SQLite con datos precargados (967 paradas, 49 lineas)
 ├── tests/
 │   ├── conftest.py           # Fixtures compartidas
-│   ├── test_database.py      # 22 tests de base de datos
-│   ├── test_main.py          # 39 tests de endpoints
-│   ├── test_tussam_service.py # 27 tests del servicio
-│   ├── test_scheduler.py     # 8 tests del scheduler
-│   └── test_e2e.py           # 30 tests end-to-end con API real
+│   ├── test_database.py      # Base de datos
+│   ├── test_main.py          # Endpoints
+│   ├── test_tussam_service.py # Servicio
+│   ├── test_scheduler.py     # Scheduler
+│   ├── test_regresiones.py   # Regresiones de la auditoria 2.1.0
+│   └── test_e2e.py           # End-to-end con la API real
 ├── docs/
-│   └── API.md                # Esta documentacion
+│   ├── API.md                # Esta documentacion
+│   └── docker.md             # Despliegue con Docker
 ├── docker-compose.yml
 ├── Dockerfile
 ├── pyproject.toml
+├── uv.lock                   # Versiones exactas de las dependencias
 └── README.md
 ```
 
@@ -1153,7 +1140,10 @@ TUSSAM/
 
 ### Fuentes de datos
 
-1. **API de TUSSAM** (`reddelineas.tussam.es`): paradas, lineas, tiempos de llegada en tiempo real. Rate limit estricto (429 si se supera). La API usa single-flight por parada, límite de concurrencia saliente, reintentos con backoff y respeta `Retry-After`.
+1. **API de TUSSAM** (`reddelineas.tussam.es`): paradas, lineas, tiempos de llegada en tiempo real. Bloquea la IP durante 10 minutos (`429`, `Retry-After: 600`) en torno a la peticion 11 en un minuto, contando juntos tiempos y sincronizacion (medido en diciembre de 2026; TUSSAM no lo documenta). Por eso la API:
+   - no envia mas de 9 peticiones por minuto (`TUSSAM_MAX_REQUESTS_PER_MINUTE`), lo que equivale a refrescar 9 paradas distintas por minuto entre todos los clientes;
+   - comparte una sola llamada entre las peticiones simultaneas a la misma parada;
+   - si recibe un bloqueo, no vuelve a consultar hasta que vence, y mientras sirve cache antigua o `unavailable`.
 
 2. **Nominatim** (OpenStreetMap): geocodificacion inversa (coordenadas GPS → calle, numero, codigo postal). Limite: 1 peticion/segundo. Los resultados se guardan en la tabla `paradas`.
 
@@ -1167,13 +1157,18 @@ TUSSAM/
 | `ENABLE_DOCS` | `true` en dev, `false` en prod | Habilitar `/docs`, `/redoc` y `/openapi.json` |
 | `CORS_ORIGINS` | `*` en dev, vacío en prod | Orígenes CORS separados por coma |
 | `ALLOWED_HOSTS` | vacío | Hosts permitidos separados por coma |
+| `TRUSTED_PROXY_IPS` | vacío | IPs de proxy de las que se acepta `X-Forwarded-For` para el rate limiting |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | IPs de las que uvicorn confía en las cabeceras `X-Forwarded-*` |
+| `LOG_LEVEL` | `INFO` | Nivel de log de la aplicación |
 | `TIEMPOS_CACHE_TTL_SECONDS` | `60` | TTL de cache fresca para tiempos |
 | `TIEMPOS_STALE_TTL_SECONDS` | `600` | Tiempo máximo de cache antigua si TUSSAM falla |
 | `TUSSAM_MAX_CONCURRENT_REQUESTS` | `4` | Concurrencia saliente máxima hacia TUSSAM |
-| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `0.2` | Pausa entre peticiones de sincronización |
+| `TUSSAM_MAX_REQUESTS_PER_MINUTE` | `9` | Peticiones a TUSSAM por minuto, sumando usuarios y sync. TUSSAM bloquea la IP 10 minutos si se superan unas 10 |
+| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `8.0` | Pausa entre peticiones de sincronización |
+| `SYNC_MIN_COMPLETENESS_RATIO` | `0.8` | Proporción mínima del catálogo que un sync debe recuperar para darse por bueno |
 | `SYNC_ENABLED` | `true` | Activar scheduler de sync semanal |
 | `SYNC_DAY` | `sun` | Dia de sincronizacion |
-| `SYNC_HOUR` | `4` | Hora UTC |
+| `SYNC_HOUR` | `11` | Hora UTC |
 | `SYNC_MINUTE` | `0` | Minuto |
 
 ---

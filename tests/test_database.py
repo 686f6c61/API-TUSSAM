@@ -2,11 +2,12 @@
 Tests para app/database.py - Capa de base de datos.
 """
 
-import pytest
 import json
-from datetime import datetime, timedelta, timezone
-from app import database
+from datetime import UTC, datetime, timedelta
 
+import pytest
+
+from app import database
 
 # ── init_db ──────────────────────────────────────────────────────────
 
@@ -149,16 +150,13 @@ async def test_get_paradas_de_linea(db_with_relations):
 
 @pytest.mark.asyncio
 async def test_save_paradas_lineas_batch_replaces(db_with_relations):
-    """save_paradas_lineas_batch borra las existentes antes de insertar."""
+    """El lote sustituye las relaciones de sus líneas y respeta las demás."""
     nuevas = [
         {"parada_codigo": "44", "linea_numero": "C4", "sentido": 2, "orden": 0},
     ]
     await database.save_paradas_lineas_batch(nuevas)
-    # Las relaciones anteriores deben haber desaparecido
-    lineas_43 = await database.get_lineas_de_parada("43")
-    assert lineas_43 == []
-    lineas_44 = await database.get_lineas_de_parada("44")
-    assert lineas_44 == ["C4"]
+    assert await database.get_lineas_de_parada("43") == ["01"]  # Pierde solo la C4.
+    assert await database.get_lineas_de_parada("44") == ["01", "C4"]
 
 
 # ── Haversine ────────────────────────────────────────────────────────
@@ -208,7 +206,7 @@ async def test_tiempos_cache_expired(db_ready):
     import aiosqlite
 
     tiempos = {"parada": "43", "tiempos": []}
-    expired_time = datetime.now(timezone.utc) - timedelta(minutes=5)
+    expired_time = datetime.now(UTC) - timedelta(minutes=5)
 
     async with aiosqlite.connect(database.DATABASE_URL) as conn:
         await conn.execute(
@@ -227,7 +225,7 @@ async def test_tiempos_stale_cache_returns_metadata(db_ready):
     import aiosqlite
 
     tiempos = {"parada": "43", "nombre": "Recaredo", "tiempos": []}
-    stale_time = datetime.now(timezone.utc) - timedelta(minutes=5)
+    stale_time = datetime.now(UTC) - timedelta(minutes=5)
 
     async with aiosqlite.connect(database.DATABASE_URL) as conn:
         await conn.execute(

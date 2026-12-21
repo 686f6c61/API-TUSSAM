@@ -7,17 +7,19 @@ usando APScheduler con AsyncIOScheduler.
 
 Configuración por variables de entorno:
 - SYNC_DAY: Día de la semana (mon, tue, wed, thu, fri, sat, sun). Default: sun
-- SYNC_HOUR: Hora UTC (0-23). Default: 4
+- SYNC_HOUR: Hora UTC (0-23). Default: 11
 - SYNC_MINUTE: Minuto (0-59). Default: 0
 - SYNC_ENABLED: Activar/desactivar scheduler (true/false). Default: true
 """
 
-import os
 import logging
+import os
+
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from app import database
+from app.env import env_bool
 from app.services.tussam import tussam_service
 
 logger = logging.getLogger("tussam.scheduler")
@@ -81,6 +83,8 @@ async def _run_weekly_sync_locked():
             "Geocodificación OK: %d total, %d ok, %d errores",
             result["total"], result["ok"], result["errors"],
         )
+        if result["errors"]:
+            fallos.append(f"geocodificación ({result['errors']} paradas)")
     except Exception:
         logger.exception("Error en geocodificación")
         fallos.append("geocodificación")
@@ -103,8 +107,7 @@ async def _run_weekly_sync_locked():
 
 def start_scheduler():
     """Configura y arranca el scheduler según variables de entorno."""
-    enabled = os.getenv("SYNC_ENABLED", "true").lower() == "true"
-    if not enabled:
+    if not env_bool("SYNC_ENABLED", default=True):
         logger.info("Scheduler desactivado (SYNC_ENABLED=false)")
         return
 
@@ -123,9 +126,16 @@ def start_scheduler():
         logger.error("SYNC_HOUR=%d o SYNC_MINUTE=%d fuera de rango. Scheduler desactivado.", hour, minute)
         return
 
+    try:
+        # Zona explícita: sin ella, APScheduler usaría la del sistema.
+        trigger = CronTrigger(day_of_week=day, hour=hour, minute=minute, timezone="UTC")
+    except ValueError as e:
+        logger.error("SYNC_DAY=%r inválido: %s. Scheduler desactivado.", day, e)
+        return
+
     scheduler.add_job(
         _run_weekly_sync,
-        CronTrigger(day_of_week=day, hour=hour, minute=minute),
+        trigger,
         id="weekly_sync",
         name="Sincronización semanal TUSSAM",
         replace_existing=True,

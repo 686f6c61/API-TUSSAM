@@ -10,20 +10,26 @@ Gestiona:
 - Sincronización de datos
 
 Autor: 686f6c61 (https://github.com/686f6c61)
-Versión: 2.0.0
+Versión: 2.1.0
 Licencia: PolyForm Noncommercial 1.0.0 (uso no comercial)
 """
 
-import httpx
-import json
-from datetime import datetime
-from typing import List, Optional
-import app.database as db
-import logging
 import asyncio
+import json
+import logging
 import math
+import sqlite3
+import time
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime
+from weakref import WeakValueDictionary
+from zoneinfo import ZoneInfo
 
-from app.env import env_int, env_float
+import httpx
+
+import app.database as db
+from app.env import env_float, env_int
 
 # La configuración del logging es responsabilidad del arranque de la aplicación
 # (o del servidor: uvicorn/gunicorn). Llamar a logging.basicConfig al importar
@@ -33,6 +39,55 @@ logger = logging.getLogger(__name__)
 # URLs de las APIs externas
 BASE_URL = "https://reddelineas.tussam.es"
 NOMINATIM_API_URL = "https://nominatim.openstreetmap.org/reverse"
+
+# La API de TUSSAM interpreta la fecha de la consulta en hora local de Sevilla,
+# mientras que el contenedor corre en UTC.
+TUSSAM_TIMEZONE = ZoneInfo("Europe/Madrid")
+
+# Cloudflare bloquea la IP 10 minutos en torno a la petición 11 de una ventana de
+# más de 20 segundos (medido el 21-12-2026); se asume que es de un minuto.
+TUSSAM_WINDOW_SECONDS = 60.0
+# Espera máxima por un turno: un usuario prefiere una respuesta sin tiempos a una
+# petición colgada; un sync puede aguardar.
+MAX_ESPERA_USUARIO_SECONDS = 10.0
+MAX_ESPERA_SYNC_SECONDS = 300.0
+# Un Retry-After mayor no se espera: se deja de consultar hasta que venza.
+MAX_RETRY_AFTER_SECONDS = 60
+# Tiempo durante el que las fases de un sync comparten el mismo recorrido.
+RECORRIDO_TTL_SECONDS = 600
+
+
+def _texto(campo: object) -> str:
+    """Extrae ``campo["texto"]`` tolerando nulos o tipos inesperados del origen."""
+    texto = campo.get("texto") if isinstance(campo, dict) else None
+    return texto if isinstance(texto, str) else ""
+
+
+class RespuestaInvalidaError(httpx.HTTPError):
+    """TUSSAM respondió, pero con un contenido que no se puede interpretar.
+
+    Hereda de ``httpx.HTTPError`` para que reciba el mismo trato que un fallo de
+    red (cache antigua o ``unavailable``) y nunca se confunda con «no hay buses».
+    """
+
+
+class OrigenLimitadoError(httpx.HTTPError):
+    """No se consulta TUSSAM para no provocar o prolongar un bloqueo de la IP."""
+
+
+@dataclass(frozen=True)
+class RecorridoRed:
+    """Resultado de recorrer todas las líneas de TUSSAM en ambos sentidos.
+
+    Attributes:
+        lineas: Líneas disponibles, con el formato original.
+        nodos: Paradas de cada recorrido, como ``(línea, sentido, paradas)``.
+        fallos: Número de consultas de nodos que no se pudieron completar.
+    """
+
+    lineas: list[dict]
+    nodos: list[tuple[str, int, list[dict]]]
+    fallos: int
 
 
 class TussamService:
@@ -50,8 +105,13 @@ class TussamService:
             "TUSSAM_MAX_CONCURRENT_REQUESTS", 4
         )
         self.sync_request_delay_seconds = env_float(
-            "TUSSAM_SYNC_REQUEST_DELAY_SECONDS", 0.2
+            "TUSSAM_SYNC_REQUEST_DELAY_SECONDS", 8.0
         )
+        # Turnos de salida ya concedidos (reloj monótono), los más recientes al final.
+        self.max_requests_per_minute = env_int("TUSSAM_MAX_REQUESTS_PER_MINUTE", 9)
+        self._turnos: deque[float] = deque(maxlen=self.max_requests_per_minute)
+        self._bloqueado_hasta = 0.0
+        self._recorrido: tuple[float, RecorridoRed] | None = None
         # Guardián de completitud del sync. La API de TUSSAM solo lista las líneas
         # ACTIVAS en el instante de la consulta, así que un sync en una franja de
         # baja actividad (madrugada) devuelve una fracción de la red. Si los datos
@@ -64,12 +124,13 @@ class TussamService:
         self._tussam_semaphore = asyncio.Semaphore(
             self.max_concurrent_tussam_requests
         )
-        self._tiempos_locks: dict[str, asyncio.Lock] = {}
-        self._tiempos_locks_guard = asyncio.Lock()
+        # Referencias débiles: cada lock desaparece cuando nadie lo usa. Con un
+        # dict normal, recorrer códigos de parada inventados agotaría la memoria.
+        self._tiempos_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         # Lock de sincronización compartido entre los endpoints /sync/* y el job
         # del scheduler, para que un sync manual y el semanal no se solapen sobre
         # el mismo catálogo. Perezoso para ligarlo al event loop correcto.
-        self._sync_lock: Optional[asyncio.Lock] = None
+        self._sync_lock: asyncio.Lock | None = None
         # follow_redirects=False: la ruta hacia el upstream incorpora el código
         # de parada. Seguir redirecciones a ciegas podría llevar la petición a un
         # host no previsto (SSRF) si el origen o un intermediario devolviera un
@@ -124,14 +185,14 @@ class TussamService:
         """Cierra el cliente HTTP al apagar la aplicación."""
         await self.client.aclose()
 
-    def _format_datetime(self, dt: Optional[datetime] = None) -> str:
+    def _format_datetime(self, dt: datetime | None = None) -> str:
         """
         Formatea la fecha para la API de TUSSAM.
 
         Formato: DD-MM-AAAATHH:MM:SS (con : encodeado como %3A)
         """
         if dt is None:
-            dt = datetime.now()
+            dt = datetime.now(TUSSAM_TIMEZONE)
         return dt.strftime("%d-%m-%YT%H:%M:%S").replace(":", "%3A")
 
     def _coords_to_tussam(self, lat: float, lon: float) -> tuple:
@@ -142,85 +203,128 @@ class TussamService:
         lon_int = int(lon * 1000000)
         return lat_int, lon_int
 
+    async def _fetch_lineas_disponibles(self, fh: str) -> list[dict]:
+        """Obtiene la lista de líneas del origen, punto de partida de todo sync.
+
+        Args:
+            fh: Fecha ya formateada con ``_format_datetime``.
+
+        Returns:
+            Lista no vacía de líneas, con el formato original de TUSSAM.
+
+        Raises:
+            RuntimeError: Si el origen no responde, devuelve algo que no es JSON
+                (p. ej. HTML de Cloudflare) o no lista ninguna línea. Unificar el
+                tipo permite a los endpoints responder 502 en lugar de 500.
+        """
+        try:
+            response = await self._get_with_retry(
+                f"{self.base_url}/API/infotus-ui/lineas/{fh}",
+                max_wait=MAX_ESPERA_SYNC_SECONDS,
+            )
+            lineas = response.json()["result"]["lineasDisponibles"]
+        except OrigenLimitadoError as e:
+            raise RuntimeError(str(e)) from e
+        except httpx.HTTPError as e:
+            raise RuntimeError(f"TUSSAM no disponible ({type(e).__name__})") from e
+        except (ValueError, KeyError, TypeError) as e:
+            raise RuntimeError("TUSSAM devolvió una respuesta no válida") from e
+        if not isinstance(lineas, list) or not lineas:
+            raise RuntimeError("TUSSAM no devolvió líneas disponibles; se aborta el sync")
+        if not all(isinstance(linea, dict) for linea in lineas):
+            raise RuntimeError("TUSSAM devolvió una respuesta no válida")
+        return lineas
+
+    async def _fetch_nodos(self, linea_num: int, sentido: int, fh: str) -> list[dict]:
+        """Obtiene las paradas de una línea en un sentido, en orden de recorrido.
+
+        Raises:
+            httpx.HTTPError: Si el origen falla o la respuesta no trae una lista.
+                Tratar su ausencia como «sin paradas» haría que el sync borrase
+                las relaciones de la línea dándolo por bueno.
+        """
+        resp = await self._get_with_retry(
+            f"{self.base_url}/API/infotus-ui/nodosLinea/{linea_num}/{sentido}/{fh}",
+            max_wait=MAX_ESPERA_SYNC_SECONDS,
+        )
+        data = resp.json()
+        nodos = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(nodos, list) or not all(isinstance(n, dict) for n in nodos):
+            raise RespuestaInvalidaError("respuesta sin lista de nodos")
+        return nodos
+
+    def _recorrido_vigente(self) -> RecorridoRed | None:
+        """Devuelve el último recorrido completo si aún es reciente."""
+        if self._recorrido is None:
+            return None
+        obtenido, recorrido = self._recorrido
+        return recorrido if time.monotonic() - obtenido < RECORRIDO_TTL_SECONDS else None
+
+    async def _recorrer_red(self) -> RecorridoRed:
+        """Consulta las paradas de todas las líneas (unas 100 peticiones, ~13 min).
+
+        Paradas y relaciones se obtienen de las mismas respuestas, así que un
+        recorrido sin fallos se reutiliza en las siguientes fases del sync.
+
+        Raises:
+            RuntimeError: Si no se obtienen las líneas o TUSSAM bloquea la IP.
+        """
+        if recorrido := self._recorrido_vigente():
+            return recorrido
+
+        fh = self._format_datetime()
+        lineas = await self._fetch_lineas_disponibles(fh)
+        logger.info("Recorriendo %d líneas de TUSSAM", len(lineas))
+
+        nodos: list[tuple[str, int, list[dict]]] = []
+        fallos = 0
+        for linea in lineas:
+            linea_num = linea.get("linea")
+            label = str(linea.get("labelLinea") or "")
+            if not linea_num or not label:
+                continue
+            for sentido in (1, 2):  # 1 = ida, 2 = vuelta
+                await asyncio.sleep(self.sync_request_delay_seconds)
+                try:
+                    nodos.append((label, sentido, await self._fetch_nodos(linea_num, sentido, fh)))
+                except OrigenLimitadoError as e:
+                    raise RuntimeError(str(e)) from e
+                except (httpx.HTTPError, ValueError) as e:
+                    fallos += 1
+                    logger.warning("Error en nodos de línea %s sentido %d: %s", label, sentido, e)
+
+        recorrido = RecorridoRed(lineas, nodos, fallos)
+        if not fallos:
+            self._recorrido = (time.monotonic(), recorrido)
+        return recorrido
+
     async def sync_paradas_from_api(self) -> int:
         """
-        Sync de paradas: itera por todas las líneas y sus nodos para obtener
-        todas las paradas. La API de TUSSAM no expone un endpoint /paradas
-        directo, así que hay que reconstruir el catálogo desde las líneas.
+        Sincroniza el catálogo de paradas.
 
-        Estrategia:
-        1. Obtener lista de líneas (1 petición)
-        2. Por cada línea, obtener nodos en ambos sentidos (2 peticiones × N líneas)
-        3. Deducir paradas únicas por código (una parada aparece en varias líneas)
-
-        Guarda los resultados en la base de datos SQLite.
+        TUSSAM no expone un listado de paradas, así que se reconstruye a partir
+        de las líneas (ver ``_recorrer_red``), sin repetir las compartidas.
 
         Returns:
             Número de paradas sincronizadas
         """
-        logger.info("Fetching lineas from TUSSAM API")
-        fh = self._format_datetime()
+        recorrido = await self._recorrer_red()
+        fallos = recorrido.fallos
 
-        # Paso 1: obtener la lista de líneas activas
-        url_lineas = f"{self.base_url}/API/infotus-ui/lineas/{fh}"
-        response = await self._get_with_retry(url_lineas)
-
-        data_lineas = response.json()
-        lineas_data = data_lineas.get("result", {})
-        lineas = lineas_data.get("lineasDisponibles", [])
-        logger.info(f"Found {len(lineas)} lineas")
-
-        # Una lista de líneas vacía significa que el origen no devolvió datos
-        # útiles (Cloudflare, cambio de contrato, 200 con HTML). Continuar
-        # guardaría 0 paradas y reportaría un falso éxito, así que abortamos.
-        if not lineas:
-            raise RuntimeError(
-                "TUSSAM no devolvió líneas disponibles; se aborta el sync de paradas"
-            )
-
-        todas_paradas: dict = {}
-        fallos = 0
-
-        # Paso 2: por cada línea, obtener los nodos (paradas) en ambos sentidos
-        # Sentido 1 = ida, Sentido 2 = vuelta
-        for linea in lineas:
-            linea_num = linea.get("linea", 0)
-            if not linea_num:
-                continue
-
-            for sentido in [1, 2]:
-                try:
-                    url_nodos = f"{self.base_url}/API/infotus-ui/nodosLinea/{linea_num}/{sentido}/{fh}"
-                    resp = await self._get_with_retry(url_nodos)
-                    data_nodos = resp.json()
-                    nodos = data_nodos.get("result", [])
-
-                    for nodo in nodos:
-                        codigo = str(nodo.get("codigo", ""))
-                        if not codigo or codigo in todas_paradas:
-                            continue
-
-                        posicion = nodo.get("posicion", {})
-                        lat = posicion.get("latitudE6", 0) / 1000000
-                        lon = posicion.get("longitudE6", 0) / 1000000
-
-                        if lat and lon:
-                            nombre = nodo.get("descripcion", {}).get("texto", "")
-                            todas_paradas[codigo] = {
-                                "codigo": codigo,
-                                "nombre": nombre,
-                                "latitud": lat,
-                                "longitud": lon,
-                                "calle": None,
-                                "numero": None,
-                            }
-                except Exception as e:
-                    fallos += 1
-                    logger.warning(
-                        f"Error fetching nodos for linea {linea_num} sentido {sentido}: {e}"
-                    )
-                    continue
-                await asyncio.sleep(self.sync_request_delay_seconds)
+        todas_paradas: dict[str, dict] = {}
+        for _, _, nodos in recorrido.nodos:
+            for nodo in nodos:
+                codigo = str(nodo.get("codigo") or "")
+                posicion = nodo.get("posicion") or {}
+                lat = (posicion.get("latitudE6") or 0) / 1000000
+                lon = (posicion.get("longitudE6") or 0) / 1000000
+                if codigo and lat and lon:
+                    todas_paradas.setdefault(codigo, {
+                        "codigo": codigo,
+                        "nombre": _texto(nodo.get("descripcion")),
+                        "latitud": lat,
+                        "longitud": lon,
+                    })
 
         logger.info(
             "Total unique paradas found: %d (%d fallos de nodos)",
@@ -232,13 +336,22 @@ class TussamService:
             raise RuntimeError(
                 f"Sync de paradas sin resultados ({fallos} fallos de nodos); no se guarda nada"
             )
+        actuales = await db.count_paradas()
+        # En la primera carga no hay catálogo con el que comparar, así que
+        # cualquier fallo deja una red incompleta que nadie detectaría.
+        if fallos and not actuales:
+            raise RuntimeError(
+                f"Primera carga de paradas incompleta ({fallos} fallos de nodos); no se guarda nada"
+            )
+        if fallos:
+            logger.warning("Sync de paradas con %d consultas de nodos fallidas", fallos)
         # Aborta si la foto es sospechosamente parcial (sync en franja de baja
         # actividad), para no refrescar solo un subconjunto del catálogo.
-        self._guard_completeness("paradas", len(todas_paradas), await db.count_paradas())
+        self._guard_completeness("paradas", len(todas_paradas), actuales)
         await db.save_paradas_batch(list(todas_paradas.values()))
         return len(todas_paradas)
 
-    async def get_all_paradas(self) -> List[dict]:
+    async def get_all_paradas(self) -> list[dict]:
         """Obtiene todas las paradas de la base de datos."""
         return await db.get_all_paradas_from_db()
 
@@ -287,9 +400,9 @@ class TussamService:
         lat: float,
         lon: float,
         radio: int = 500,
-        bearing: float = None,
+        bearing: float | None = None,
         bearing_tolerance: float = 60,
-    ) -> List[dict]:
+    ) -> list[dict]:
         """
         Obtiene las paradas cercanas a una ubicación.
 
@@ -337,7 +450,7 @@ class TussamService:
             return sorted(cercanas, key=lambda x: x.get("bearing_diff", 999))
         return sorted(cercanas, key=lambda x: x["distancia"])
 
-    async def get_parada_by_codigo(self, codigo: str) -> Optional[dict]:
+    async def get_parada_by_codigo(self, codigo: str) -> dict | None:
         """Obtiene una parada por su código."""
         return await db.get_parada_by_codigo(codigo)
 
@@ -348,31 +461,23 @@ class TussamService:
         Returns:
             Número de líneas sincronizadas
         """
-        fh = self._format_datetime()
-        url = f"{self.base_url}/API/infotus-ui/lineas/{fh}"
-
-        response = await self._get_with_retry(url)
-
-        data = response.json()
-        result_data = data.get("result", {})
-        result = result_data.get("lineasDisponibles", [])
-
-        if not result:
-            raise RuntimeError(
-                "TUSSAM no devolvió líneas disponibles; se aborta el sync de líneas"
-            )
+        recorrido = self._recorrido_vigente()
+        result = (
+            recorrido.lineas if recorrido
+            else await self._fetch_lineas_disponibles(self._format_datetime())
+        )
 
         lineas = []
         for item in result:
-            destinos = item.get("destinos", [])
+            destinos = item.get("destinos") or []
             # Primer destino = ida (sentido 1), segundo = vuelta (sentido 2)
             ida = next((d for d in destinos if d.get("sentido") == 1), {})
             vuelta = next((d for d in destinos if d.get("sentido") == 2), {})
 
             lineas.append({
                 "numero": str(item.get("labelLinea", "")),
-                "nombre": str(item.get("descripcion", {}).get("texto", "")),
-                "color": str(item.get("color", "#000000")),
+                "nombre": _texto(item.get("descripcion")),
+                "color": str(item.get("color") or "#000000"),
                 "sublinea": item.get("sublinea"),
                 "hora_inicio_ida": ida.get("horaInicio"),
                 "hora_fin_ida": ida.get("horaFin"),
@@ -386,30 +491,75 @@ class TussamService:
         await db.save_lineas_batch(lineas)
         return len(lineas)
 
-    async def _get_with_retry(self, url: str, max_retries: int = 3) -> httpx.Response:
+    def _comprobar_bloqueo(self) -> None:
+        """Lanza ``OrigenLimitadoError`` mientras TUSSAM tenga bloqueada esta IP."""
+        restante = self._bloqueado_hasta - time.monotonic()
+        if restante > 0:
+            raise OrigenLimitadoError(
+                f"TUSSAM ha limitado las peticiones; reintenta en {math.ceil(restante)} s"
+            )
+
+    async def _esperar_turno(self, max_wait: float) -> None:
+        """Espera hasta poder consultar TUSSAM sin superar su límite de ritmo.
+
+        El turno se reserva antes de esperar y sin ceder el control, por lo que no
+        hace falta un lock entre corrutinas.
+
+        Raises:
+            OrigenLimitadoError: Si la espera superaría ``max_wait`` segundos o si
+                TUSSAM ha bloqueado la IP.
+        """
+        self._comprobar_bloqueo()
+        ahora = time.monotonic()
+        turno = ahora
+        if len(self._turnos) == self._turnos.maxlen:
+            turno = max(ahora, self._turnos[0] + TUSSAM_WINDOW_SECONDS)
+        if turno - ahora > max_wait:
+            raise OrigenLimitadoError("Demasiadas consultas simultáneas a TUSSAM")
+        self._turnos.append(turno)
+        if turno > ahora:
+            await asyncio.sleep(turno - ahora)
+            self._comprobar_bloqueo()  # Pudo llegar un bloqueo durante la espera.
+
+    async def _get_with_retry(
+        self,
+        url: str,
+        max_retries: int = 3,
+        max_wait: float = MAX_ESPERA_USUARIO_SECONDS,
+    ) -> httpx.Response:
         """
         GET con reintentos y backoff exponencial para manejar rate limits (429).
 
         Args:
             url: URL a la que hacer la petición
             max_retries: Número máximo de reintentos (default: 3)
+            max_wait: Segundos que se puede esperar por cada turno de salida
 
         Returns:
             httpx.Response con la respuesta exitosa
 
         Raises:
             httpx.HTTPStatusError: Si falla tras todos los reintentos
+            OrigenLimitadoError: Si TUSSAM bloquea la IP o no hay turno a tiempo
         """
         retryable = {429, 500, 502, 503, 504}
         last_response = None
         for attempt in range(max_retries):
+            await self._esperar_turno(max_wait)
             async with self._tussam_semaphore:
                 resp = await self.client.get(url)
             last_response = resp
+            retry_after = self._retry_after_seconds(resp)
+            if resp.status_code == 429 and retry_after and retry_after > MAX_RETRY_AFTER_SECONDS:
+                self._bloqueado_hasta = time.monotonic() + retry_after
+                logger.error(
+                    "TUSSAM ha bloqueado esta IP: sin consultas durante %d s", retry_after
+                )
+                self._comprobar_bloqueo()
             if resp.status_code in retryable:
                 if attempt == max_retries - 1:
                     break
-                wait = self._retry_wait_seconds(resp, attempt)
+                wait = min(retry_after or 2 ** (attempt + 1), MAX_RETRY_AFTER_SECONDS)
                 logger.warning(
                     "HTTP %d de %s, reintentando en %ds (%d/%d)",
                     resp.status_code, url, wait, attempt + 1, max_retries,
@@ -428,16 +578,10 @@ class TussamService:
         last_response.raise_for_status()
         return last_response
 
-    def _retry_wait_seconds(self, response: httpx.Response, attempt: int) -> int:
-        """Respeta Retry-After cuando TUSSAM lo envía; si no, usa backoff."""
-        headers = getattr(response, "headers", {}) or {}
-        retry_after = headers.get("Retry-After") if hasattr(headers, "get") else None
-        if isinstance(retry_after, str) and retry_after:
-            try:
-                return max(1, min(60, int(retry_after)))
-            except ValueError:
-                logger.debug("Retry-After no entero ignorado: %s", retry_after)
-        return 2 ** (attempt + 1)
+    def _retry_after_seconds(self, response: httpx.Response) -> int | None:
+        """Lee ``Retry-After`` en segundos, o None si falta o no es un entero positivo."""
+        value = response.headers.get("Retry-After", "")
+        return int(value) or None if value.isascii() and value.isdigit() else None
 
     async def sync_paradas_lineas_from_api(self) -> int:
         """
@@ -449,49 +593,29 @@ class TussamService:
         Returns:
             Número de relaciones sincronizadas
         """
-        fh = self._format_datetime()
+        recorrido = await self._recorrer_red()
+        fallos = recorrido.fallos
 
-        # Obtener lista de líneas
-        url_lineas = f"{self.base_url}/API/infotus-ui/lineas/{fh}"
-        response = await self._get_with_retry(url_lineas)
-        data = response.json()
-        lineas = data.get("result", {}).get("lineasDisponibles", [])
-        logger.info(f"Syncing paradas_lineas for {len(lineas)} lineas")
+        relaciones = [
+            {
+                "parada_codigo": str(nodo["codigo"]),
+                "linea_numero": label,
+                "sentido": sentido,
+                "orden": orden,
+            }
+            for label, sentido, nodos in recorrido.nodos
+            for orden, nodo in enumerate(nodos)
+            if nodo.get("codigo")
+        ]
+        # No es un fallo: hay líneas listadas sin recorrido publicado. Conservan las
+        # relaciones que tuvieran, porque solo se reemplazan las de líneas recibidas.
+        vacias = {label for label, _, _ in recorrido.nodos} - {
+            relacion["linea_numero"] for relacion in relaciones
+        }
+        if vacias:
+            logger.warning("Líneas sin paradas en TUSSAM: %s", ", ".join(sorted(vacias)))
 
-        if not lineas:
-            raise RuntimeError(
-                "TUSSAM no devolvió líneas disponibles; se aborta el sync de relaciones"
-            )
-
-        relaciones = []
-        fallos = 0
-        for linea in lineas:
-            linea_num = linea.get("linea", 0)
-            label = str(linea.get("labelLinea", ""))
-            if not linea_num or not label:
-                continue
-
-            for sentido in [1, 2]:
-                try:
-                    url_nodos = f"{self.base_url}/API/infotus-ui/nodosLinea/{linea_num}/{sentido}/{fh}"
-                    resp = await self._get_with_retry(url_nodos)
-                    nodos = resp.json().get("result", [])
-
-                    for orden, nodo in enumerate(nodos):
-                        codigo = str(nodo.get("codigo", ""))
-                        if codigo:
-                            relaciones.append({
-                                "parada_codigo": codigo,
-                                "linea_numero": label,
-                                "sentido": sentido,
-                                "orden": orden,
-                            })
-                except Exception as e:
-                    fallos += 1
-                    logger.warning(f"Error nodos linea {label} sentido {sentido}: {e}")
-                await asyncio.sleep(self.sync_request_delay_seconds)
-
-        # save_paradas_lineas_batch hace DELETE global + reinserción. Si hubo
+        # save_paradas_lineas_batch borra las relaciones que no recibe. Si hubo
         # fallos, `relaciones` está incompleta y persistirla borraría las
         # relaciones de las líneas que fallaron. Abortamos para preservar el
         # último estado bueno; la tabla no se toca.
@@ -501,9 +625,9 @@ class TussamService:
                 f"{len(relaciones)} relaciones parciales. No se reemplaza la tabla."
             )
 
-        # Guardián de completitud: esta es la operación destructiva (borra y
-        # reinserta). Si el origen listó pocas líneas activas (franja de baja
-        # actividad), `relaciones` sería una fracción de la red y el DELETE la
+        # Guardián de completitud: esta es la operación destructiva (elimina lo
+        # que no venga en el lote). Si el origen listó pocas líneas activas (franja de baja
+        # actividad), `relaciones` sería una fracción de la red y el reemplazo la
         # dejaría mutilada. Abortamos si no alcanza el mínimo del catálogo actual.
         self._guard_completeness(
             "relaciones parada-línea", len(relaciones), await db.count_paradas_lineas()
@@ -513,15 +637,15 @@ class TussamService:
         logger.info(f"Synced {len(relaciones)} parada-linea relations")
         return len(relaciones)
 
-    async def get_lineas_de_parada(self, parada_codigo: str) -> List[str]:
+    async def get_lineas_de_parada(self, parada_codigo: str) -> list[str]:
         """Obtiene las líneas que pasan por una parada."""
         return await db.get_lineas_de_parada(parada_codigo)
 
-    async def get_paradas_de_linea(self, linea_numero: str) -> List[dict]:
+    async def get_paradas_de_linea(self, linea_numero: str) -> list[dict]:
         """Obtiene las paradas de una línea."""
         return await db.get_paradas_de_linea(linea_numero)
 
-    async def get_lineas(self) -> List[dict]:
+    async def get_lineas(self) -> list[dict]:
         """Obtiene todas las líneas de la base de datos."""
         return await db.get_lineas_from_db()
 
@@ -541,26 +665,22 @@ class TussamService:
         if not force_refresh:
             cached = await db.get_cached_tiempos(codigo_parada)
             if cached:
-                logger.info(f"Returning cached tiempos for parada {codigo_parada}")
+                logger.debug("Returning cached tiempos for parada %s", codigo_parada)
                 return cached
 
-        lock = await self._get_tiempos_lock(codigo_parada)
+        # La variable local mantiene vivo el lock mientras haya peticiones usándolo.
+        lock = self._tiempos_locks.setdefault(codigo_parada, asyncio.Lock())
         async with lock:
             if not force_refresh:
                 cached = await db.get_cached_tiempos(codigo_parada)
                 if cached:
-                    logger.info(
+                    logger.debug(
                         "Returning cached tiempos after wait for parada %s",
                         codigo_parada,
                     )
                     return cached
 
             return await self._fetch_and_cache_tiempos(codigo_parada)
-
-    async def _get_tiempos_lock(self, codigo_parada: str) -> asyncio.Lock:
-        """Devuelve un lock estable por parada para deduplicar peticiones."""
-        async with self._tiempos_locks_guard:
-            return self._tiempos_locks.setdefault(codigo_parada, asyncio.Lock())
 
     async def _fetch_and_cache_tiempos(self, codigo_parada: str) -> dict:
         """Consulta TUSSAM para una parada y guarda la respuesta en cache."""
@@ -569,11 +689,8 @@ class TussamService:
         try:
             max_retries = 1 if stale else 3
             response = await self._get_with_retry(url, max_retries=max_retries)
-            # Un JSONDecodeError (200 con HTML de Cloudflare, respuesta truncada)
-            # no es un httpx.HTTPError, así que se captura aquí para poder
-            # aplicar el mismo fallback stale que ante un error de red.
-            data = response.json()
-        except (httpx.HTTPError, httpx.TimeoutException, json.JSONDecodeError, ValueError):
+            result_data = await self._parse_tiempos(response, codigo_parada)
+        except httpx.HTTPError:
             if stale:
                 logger.warning(
                     "TUSSAM no disponible o respuesta inválida para parada %s; "
@@ -583,21 +700,55 @@ class TussamService:
                 return stale
             raise
 
+        # También se cachea «sin buses»: es una respuesta válida (las ilegibles lanzan
+        # un error) y, sin cache, cada consulta gastaría un turno compartido.
+        try:
+            await db.save_tiempos_cache(codigo_parada, result_data)
+        except sqlite3.Error:
+            # Los tiempos ya se tienen: un disco lleno no debe impedir servirlos.
+            logger.exception("No se pudo cachear la parada %s", codigo_parada)
+        return result_data
+
+    async def _parse_tiempos(
+        self, response: httpx.Response, codigo_parada: str
+    ) -> dict:
+        """Convierte la respuesta de TUSSAM al formato público de tiempos.
+
+        Args:
+            response: Respuesta 200 del origen.
+            codigo_parada: Código de la parada consultada.
+
+        Returns:
+            Los tiempos ordenados, junto con los datos de la parada.
+
+        Raises:
+            RespuestaInvalidaError: Si el contenido no es interpretable.
+        """
+        try:
+            data = response.json()
+        except ValueError as e:  # P. ej. un 200 con HTML de Cloudflare.
+            raise RespuestaInvalidaError("la respuesta no es JSON") from e
+        if not isinstance(data, dict):
+            raise RespuestaInvalidaError("la respuesta no es un objeto JSON")
         result = self._normalize_tiempos_result(data.get("result"), codigo_parada)
 
-        parada_info = result.get("descripcion", {}).get("texto", "")
-        posicion = result.get("posicion", {})
+        parada_info = _texto(result.get("descripcion"))
+        posicion = result.get("posicion") or {}
 
-        lineas = result.get("lineasCoincidentes", [])
+        lineas = result.get("lineasCoincidentes") or []
 
         # Obtener sentidos de cada línea en esta parada
         sentidos_map = await db.get_sentidos_for_parada(codigo_parada)
 
         tiempos = []
+        descartadas = 0
         for linea in lineas:
-            label = linea.get("labelLinea", "")
-            color = linea.get("color", "#000000")
-            estimaciones = linea.get("estimaciones", [])
+            if not isinstance(linea, dict):
+                descartadas += 1
+                continue
+            label = str(linea.get("labelLinea") or "")
+            color = str(linea.get("color") or "#000000")
+            estimaciones = linea.get("estimaciones") or []
 
             # Resolver sentido para esta línea en esta parada
             sentidos = sentidos_map.get(label, [])
@@ -608,15 +759,12 @@ class TussamService:
                 # tratáramos como 0 minutos, el bucle la mostraría como "el bus
                 # llega ya" y el orden por tiempo la pondría la primera,
                 # desplazando estimaciones reales. Mejor descartarla.
-                segundos = est.get("segundos")
-                if segundos is None:
-                    logger.debug(
-                        "Estimación sin 'segundos' descartada para parada %s (linea %s)",
-                        codigo_parada, label,
-                    )
+                segundos = est.get("segundos") if isinstance(est, dict) else None
+                if not isinstance(segundos, (int, float)):
+                    descartadas += 1
                     continue
-                tiempo_min = segundos // 60
-                destino = est.get("destino", {}).get("texto", "")
+                tiempo_min = int(segundos // 60)
+                destino = _texto(est.get("destino"))
 
                 tiempos.append({
                     "linea": label,
@@ -625,35 +773,39 @@ class TussamService:
                     "destino": destino,
                     "distancia_metros": est.get("distancia"),
                     "vehiculo": est.get("vehiculo"),
-                    "atributos": est.get("atributos", []),
+                    "atributos": est.get("atributos") or [],
                     "sentido": sentido,
                 })
 
+        if descartadas:
+            logger.warning(
+                "Parada %s: %d estimaciones ilegibles descartadas", codigo_parada, descartadas
+            )
+            if not tiempos:
+                raise RespuestaInvalidaError("ninguna estimación es legible")
+
         # latitudE6/longitudE6 ausentes deben quedar como None, no como (0, 0)
         # —que situaría la parada en el golfo de Guinea—.
-        lat_e6 = posicion.get("latitudE6") if posicion else None
-        lon_e6 = posicion.get("longitudE6") if posicion else None
-        result_data = {
+        lat_e6 = posicion.get("latitudE6")
+        lon_e6 = posicion.get("longitudE6")
+        return {
             "parada": codigo_parada,
             "nombre": parada_info,
             "latitud": lat_e6 / 1000000 if lat_e6 else None,
             "longitud": lon_e6 / 1000000 if lon_e6 else None,
-            "tiempos": sorted(tiempos, key=lambda x: x["tiempo_minutos"])[:10],
+            # Sin recortar: /cercanas filtra por línea y sentido, y truncar antes
+            # de filtrar ocultaría buses. Cada endpoint aplica su propio límite.
+            "tiempos": sorted(tiempos, key=lambda x: x["tiempo_minutos"]),
         }
-
-        # Guardamos en cache. Si la normalización no produjo ni nombre ni
-        # tiempos, el payload del origen era vacío o malformado: no lo cacheamos
-        # para no envenenar la cache con una respuesta falsa "sin buses".
-        if parada_info or result_data["tiempos"]:
-            await db.save_tiempos_cache(codigo_parada, result_data)
-        return result_data
 
     def _normalize_tiempos_result(self, result, codigo_parada: str) -> dict:
         """
         TUSSAM no documenta el contrato y a veces devuelve `result` como lista.
 
-        Para la API pública, una respuesta vacía o malformada debe traducirse en
-        "sin tiempos disponibles" en lugar de propagar un 500 al cliente.
+        Una lista vacía significa «sin tiempos disponibles».
+
+        Raises:
+            RespuestaInvalidaError: Si falta ``result`` o tiene otro tipo.
         """
         if isinstance(result, dict):
             return result
@@ -668,12 +820,7 @@ class TussamService:
                     codigo_parada,
                 )
                 return first
-        logger.warning(
-            "Payload inesperado de TUSSAM para parada %s: %s",
-            codigo_parada,
-            type(result).__name__,
-        )
-        return {}
+        raise RespuestaInvalidaError(f"result inesperado: {type(result).__name__}")
 
     async def _geocode_nominatim_single(
         self, codigo: str, nombre: str, lat: float, lon: float

@@ -5,13 +5,13 @@ Usa FastAPI TestClient con httpx para tests síncronos de endpoints.
 Mockea el servicio de TUSSAM para no depender de la API externa.
 """
 
-import pytest
-import httpx
 from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app import database
-
 
 # ── Helpers ──────────────────────────────────────────────────────────
 
@@ -113,7 +113,7 @@ async def test_get_parada_formato_invalido(db_ready):
 # ── GET /paradas/{codigo}/tiempos ────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_get_tiempos(db_ready):
+async def test_get_tiempos(db_with_paradas):
     """Tiempos de una parada."""
     client = _make_client()
     mock_tiempos = {
@@ -154,7 +154,7 @@ async def test_get_tiempos_api_caida(db_with_paradas):
 
 
 @pytest.mark.asyncio
-async def test_get_tiempos_error_inesperado(db_ready):
+async def test_get_tiempos_error_inesperado(db_with_paradas):
     """Si hay un error inesperado (no HTTP), devolver 500."""
     client = _make_client()
     with patch("app.main.tussam_service.get_tiempos_parada", new_callable=AsyncMock) as mock:

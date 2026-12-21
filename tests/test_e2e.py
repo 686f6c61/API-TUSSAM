@@ -10,15 +10,15 @@ Ejecutar:
 NOTA: Requiere conexión a internet. Si la API de TUSSAM está caída, los tests fallarán.
 """
 
-import time
-import pytest
 import asyncio
+import time
+
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app import database
 from app.services.tussam import TussamService, tussam_service
-
 
 # ── 10 paradas reales de Sevilla (línea 01 sentido 1) ────────────────
 PARADAS_REALES = [
@@ -94,6 +94,11 @@ def e2e_db_path(tmp_path_factory):
     loop.close()
 
     yield db_path
+
+    # Sin este cierre, el hilo de aiosqlite sigue vivo y pytest no termina nunca.
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(database.close_db())
+    loop.close()
 
 
 @pytest.fixture(scope="module")

@@ -21,78 +21,38 @@ docker compose up -d
 
 # Verificar
 curl http://localhost:8081/health
-# {"status":"ok","db":"connected","paradas_en_db":967,"version":"1.0.4"}
+# {"status":"ok","db":"connected","paradas_en_db":967,"version":"2.1.0"}
 ```
 
 La API estará disponible en `http://localhost:8081`. La base de datos incluida (`data/tussam.db`) ya contiene 967 paradas, 49 líneas y 1.756 relaciones.
 
-## docker-compose.yml
+### Sin clonar el repositorio
 
-```yaml
-services:
-  tussam:
-    build: .
-    container_name: tussam-api
-    ports:
-      - "8081:8080"
-    volumes:
-      - ./data:/app/data
-    environment:
-      - APP_ENV=${APP_ENV:-development}
-      - ENABLE_DOCS=${ENABLE_DOCS:-true}
-      - CORS_ORIGINS=${CORS_ORIGINS:-*}
-      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
-      - TRUSTED_PROXY_IPS=${TRUSTED_PROXY_IPS:-}
-      - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-127.0.0.1}
-      - SYNC_ENABLED=true
-      - SYNC_DAY=sun
-      - SYNC_HOUR=11
-      - SYNC_MINUTE=0
-      - SYNC_MIN_COMPLETENESS_RATIO=0.8
-      - SYNC_API_KEY=${SYNC_API_KEY:?Define SYNC_API_KEY antes de arrancar docker compose}
-    healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-    restart: unless-stopped
+La imagen publicada admite amd64 y arm64 e incluye la base de datos:
+
+```bash
+docker run -d --name tussam-api -p 8081:8080 \
+  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  -e SYNC_API_KEY="$SYNC_API_KEY" \
+  -v tussam-data:/app/data \
+  --restart unless-stopped \
+  ghcr.io/686f6c61/api-tussam:latest
 ```
 
-| Campo | Descripción |
-|-------|-------------|
-| `ports: "8081:8080"` | El contenedor escucha en 8080, mapeado al 8081 del host |
-| `volumes: ./data:/app/data` | La DB SQLite persiste entre reinicios |
-| `restart: unless-stopped` | Reinicio automático si falla el proceso |
-| `healthcheck` | Verifica `/health` cada 30s |
+Con `--read-only`, el volumen es imprescindible: sin él, SQLite no puede escribir y la API no arranca.
 
-## Dockerfile
+## Configuración del contenedor
 
-```dockerfile
-FROM python:3.11-slim
+La definición completa está en [`docker-compose.yml`](../docker-compose.yml) y [`Dockerfile`](../Dockerfile). Estas son las decisiones que conviene conocer al desplegar:
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
-
-WORKDIR /app
-
-RUN addgroup --system tussam \
-    && adduser --system --ingroup tussam --home /app tussam
-
-COPY pyproject.toml README.md LICENSE ./
-COPY app ./app
-RUN pip install --no-cache-dir .
-
-COPY data ./data
-
-RUN mkdir -p /app/data \
-    && chown -R tussam:tussam /app
-
-USER tussam
-
-EXPOSE 8080
-
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
-```
+| Aspecto | Configuración | Motivo |
+|---------|---------------|--------|
+| Puerto | `8081` del host al `8080` del contenedor | Un puerto alto no exige privilegios |
+| Datos | `./data` montado en `/app/data` | La base de datos sobrevive a reinicios y reconstrucciones |
+| Usuario | `tussam` (UID 100, GID 101) | El proceso no se ejecuta como root |
+| Sistema de ficheros | Solo lectura, salvo `/app/data` y `/tmp` | Un fallo explotado no puede modificar el código |
+| Capacidades | Ninguna, con `no-new-privileges` | La API no necesita ninguna |
+| Salud | `HEALTHCHECK` en la imagen, cada 30 s | También funciona con `docker run`, sin Compose |
 
 ## Variables de entorno
 
@@ -104,14 +64,19 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
 | `ENABLE_DOCS` | `true` en dev, `false` en prod | Habilitar `/docs`, `/redoc` y `/openapi.json` |
 | `CORS_ORIGINS` | `*` en dev, vacío en prod | Orígenes CORS separados por coma |
 | `ALLOWED_HOSTS` | vacío | Hosts permitidos separados por coma |
+| `TRUSTED_PROXY_IPS` | vacío | IPs de proxy de las que se acepta `X-Forwarded-For` para el rate limiting |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | IPs de las que uvicorn confía en las cabeceras `X-Forwarded-*` |
 | `TIEMPOS_CACHE_TTL_SECONDS` | `60` | TTL de cache fresca para tiempos de llegada |
 | `TIEMPOS_STALE_TTL_SECONDS` | `600` | Tiempo máximo para devolver cache antigua si TUSSAM falla |
 | `TUSSAM_MAX_CONCURRENT_REQUESTS` | `4` | Límite de concurrencia saliente hacia TUSSAM |
-| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `0.2` | Pausa entre peticiones de sincronización a TUSSAM |
+| `TUSSAM_MAX_REQUESTS_PER_MINUTE` | `9` | Peticiones a TUSSAM por minuto, sumando usuarios y sync. TUSSAM bloquea la IP 10 minutos si se superan unas 10 |
+| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `8.0` | Pausa entre peticiones de sincronización a TUSSAM |
+| `SYNC_MIN_COMPLETENESS_RATIO` | `0.8` | Proporción mínima del catálogo que un sync debe recuperar para darse por bueno |
 | `SYNC_ENABLED` | `true` | Activar sincronización semanal automática |
 | `SYNC_DAY` | `sun` | Día de la semana (`mon`-`sun`) |
-| `SYNC_HOUR` | `4` | Hora UTC (0-23) |
+| `SYNC_HOUR` | `11` | Hora UTC (0-23) |
 | `SYNC_MINUTE` | `0` | Minuto (0-59) |
+| `LOG_LEVEL` | `INFO` | Nivel de log de la aplicación |
 
 ```bash
 # Opción 1: variable de entorno
@@ -128,8 +93,10 @@ docker compose up -d
 El volumen `./data:/app/data` garantiza que la DB sobreviva a rebuilds y reinicios.
 
 ```bash
-# Backup
+# Backup (con el servicio parado: en modo WAL puede haber datos fuera del .db)
+docker compose stop
 cp data/tussam.db data/tussam.db.backup
+docker compose start
 
 # Restaurar
 docker compose down
@@ -157,7 +124,7 @@ curl http://localhost:8081/health
 # Paradas cercanas a Puerta de Carmona
 curl "http://localhost:8081/cercanas?lat=37.3886&lon=-5.9850&max_paradas=2"
 
-# Sincronización manual (requiere API key)
+# Sincronización manual (requiere API key; tarda unos 13 minutos)
 curl -X POST http://localhost:8081/sync/all -H "X-API-Key: $SYNC_API_KEY"
 ```
 
@@ -175,9 +142,17 @@ docker compose down && docker compose up -d
 ## Actualizar a una nueva versión
 
 ```bash
+# Con Compose
 git pull
-docker compose up -d --build
+docker compose build --pull   # actualiza también la imagen base
+docker compose up -d
+
+# Con la imagen publicada: descarga la nueva y recrea el contenedor
+docker pull ghcr.io/686f6c61/api-tussam:latest
+docker rm -f tussam-api   # los datos siguen en el volumen tussam-data
 ```
+
+El volumen conserva tu base de datos: una imagen nueva no reemplaza los datos ya existentes.
 
 ## Troubleshooting
 
@@ -196,10 +171,12 @@ docker compose exec tussam python3 -c "import urllib.request; print(urllib.reque
 docker compose logs --tail 50 tussam
 ```
 
-### DB bloqueada (`database is locked`)
+### La base de datos no se puede escribir (`readonly database`, `unable to open database file`)
+
+En Linux, la carpeta `data` del host debe pertenecer al usuario del contenedor. SQLite crea ficheros auxiliares junto a la base de datos, así que hace falta permiso sobre la carpeta, no solo sobre el fichero.
 
 ```bash
-chmod 666 data/tussam.db
+sudo chown -R 100:101 data
 docker compose restart tussam
 ```
 
