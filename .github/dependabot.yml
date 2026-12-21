@@ -1,0 +1,29 @@
+version: 2
+# El cooldown evita adoptar versiones recién publicadas, que es cuando se detectan
+# los paquetes comprometidos. No afecta a las actualizaciones de seguridad.
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      # Los saltos de versión mayor llegan en PR aparte, para revisarlos uno a uno.
+      menores:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      acciones:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

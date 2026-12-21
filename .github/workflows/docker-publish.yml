@@ -4,7 +4,19 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+  pull_request:
+    branches: [main]
+  schedule:
+    # Reconstrucción semanal: incorpora los parches de la imagen base.
+    - cron: '30 5 * * 1'
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   REGISTRY: ghcr.io
@@ -13,37 +25,37 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.14']
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.11"
-          cache: pip
+          persist-credentials: false
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.14.0'
+
+      # --locked falla si uv.lock no corresponde a pyproject.toml.
       - name: Install dependencies
-        run: |
-          # setuptools >= 83 corrige PYSEC-2026-3447 (el CVE afecta a la
-          # herramienta de build, no a las dependencias de runtime del paquete).
-          python -m pip install --upgrade pip "setuptools>=83.0.0"
-          python -m pip install -e ".[dev]" pip-audit
-
-      - name: Compile Python files
-        run: python -m compileall -q app
+        run: uv sync --locked --extra dev
 
       - name: Lint
-        run: ruff check .
+        run: uv run --no-sync ruff check .
 
-      - name: Run unit tests
-        run: pytest -q tests/test_main.py tests/test_database.py tests/test_scheduler.py tests/test_tussam_service.py
+      # Las pruebas e2e quedan fuera: dependen de la disponibilidad de TUSSAM.
+      - name: Run tests
+        run: uv run --no-sync pytest -q tests --ignore=tests/test_e2e.py
 
       - name: Audit dependencies
-        run: pip-audit --local
+        run: uv run --no-sync pip-audit --local --skip-editable
 
   build-and-push:
     needs: test
@@ -54,21 +66,60 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          pull: true
+          tags: api-tussam:scan
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test
+        run: |
+          docker run -d --name smoke --read-only --tmpfs /tmp --cap-drop ALL \
+            -v smoke-data:/app/data -e SYNC_ENABLED=false api-tussam:scan
+          for _ in $(seq 30); do
+            state=$(docker inspect -f '{{.State.Health.Status}}' smoke)
+            [ "$state" = healthy ] && break
+            sleep 2
+          done
+          docker logs smoke
+          docker exec smoke python -c "import json, urllib.request as u; assert json.load(u.urlopen('http://localhost:8080/health'))['status'] == 'ok'"
+          docker rm -f smoke
+
+      # Solo bloquean las vulnerabilidades que ya tienen arreglo disponible.
+      - name: Scan image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: api-tussam:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # `latest` se añade sola al publicar una etiqueta semver.
       - name: Extract metadata for Docker
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
@@ -78,10 +129,14 @@ jobs:
             type=sha,format=short
 
       - name: Build and push Docker image
-        uses: docker/build-push-action@v6
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          platforms: linux/amd64,linux/arm64
           push: true
+          provenance: mode=max
+          sbom: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
