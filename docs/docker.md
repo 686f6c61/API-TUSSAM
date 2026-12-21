@@ -56,27 +56,7 @@ La definición completa está en [`docker-compose.yml`](../docker-compose.yml) y
 
 ## Variables de entorno
 
-| Variable | Default | Descripción |
-|----------|---------|-------------|
-| `APP_ENV` | `development` | Entorno de ejecución (`production` aplica defaults más restrictivos) |
-| `SYNC_API_KEY` | *(requerida)* | Clave para proteger `/sync/*` |
-| `ALLOW_UNAUTHENTICATED_SYNC` | `false` | Permite sync sin API key solo para desarrollo local explícito |
-| `ENABLE_DOCS` | `true` en dev, `false` en prod | Habilitar `/docs`, `/redoc` y `/openapi.json` |
-| `CORS_ORIGINS` | `*` en dev, vacío en prod | Orígenes CORS separados por coma |
-| `ALLOWED_HOSTS` | vacío | Hosts permitidos separados por coma |
-| `TRUSTED_PROXY_IPS` | vacío | IPs de proxy de las que se acepta `X-Forwarded-For` para el rate limiting |
-| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | IPs de las que uvicorn confía en las cabeceras `X-Forwarded-*` |
-| `TIEMPOS_CACHE_TTL_SECONDS` | `60` | TTL de cache fresca para tiempos de llegada |
-| `TIEMPOS_STALE_TTL_SECONDS` | `600` | Tiempo máximo para devolver cache antigua si TUSSAM falla |
-| `TUSSAM_MAX_CONCURRENT_REQUESTS` | `4` | Límite de concurrencia saliente hacia TUSSAM |
-| `TUSSAM_MAX_REQUESTS_PER_MINUTE` | `9` | Peticiones a TUSSAM por minuto, sumando usuarios y sync. TUSSAM bloquea la IP 10 minutos si se superan unas 10 |
-| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `8.0` | Pausa entre peticiones de sincronización a TUSSAM |
-| `SYNC_MIN_COMPLETENESS_RATIO` | `0.8` | Proporción mínima del catálogo que un sync debe recuperar para darse por bueno |
-| `SYNC_ENABLED` | `true` | Activar sincronización semanal automática |
-| `SYNC_DAY` | `sun` | Día de la semana (`mon`-`sun`) |
-| `SYNC_HOUR` | `11` | Hora UTC (0-23) |
-| `SYNC_MINUTE` | `0` | Minuto (0-59) |
-| `LOG_LEVEL` | `INFO` | Nivel de log de la aplicación |
+La tabla completa está en [Configuración](configuracion.md). La única imprescindible es `SYNC_API_KEY`:
 
 ```bash
 # Opción 1: variable de entorno

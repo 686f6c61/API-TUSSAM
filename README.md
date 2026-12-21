@@ -116,7 +116,7 @@ sequenceDiagram
 
 ---
 
-## Base de Datos
+## Base de datos
 
 El repositorio incluye `data/tussam.db` con el catálogo completo a 22 de diciembre de 2026 (red de un día laborable). Incluye 29 paradas que en esa fecha no tenían ninguna línea en servicio; se conservan porque pueden deberse a desvíos temporales. No necesitas ejecutar ningún sync para empezar; la red cambia con el tiempo y la sincronización semanal la pone al día.
 
@@ -330,7 +330,7 @@ Esto devuelve solo las paradas cuya orientación desde el usuario difiere en 45�
 
 ---
 
-## Sincronización y Geocodificación
+## Sincronización y geocodificación
 
 ### Sincronización inicial
 
@@ -369,7 +369,7 @@ SYNC_MINUTE=0       # Minuto
 
 ---
 
-## Rate Limiting
+## Límites de peticiones
 
 La API aplica dos cubos de rate limiting **de forma conjunta**, no como alternativa. Cada petición se contabiliza en el cubo de su IP y, si trae un `X-Device-ID` válido, también en el de ese dispositivo. Se responde `429` si **cualquiera** de los dos supera su límite, de modo que el identificador de dispositivo (que elige el cliente) nunca sirve para saltarse el techo por IP:
 
@@ -402,33 +402,13 @@ curl -X POST http://localhost:8081/sync/all -H "X-API-Key: $SYNC_API_KEY"
 
 ---
 
-## Variables de Entorno
+## Variables de entorno
 
-| Variable | Default | Descripción |
-|----------|---------|-------------|
-| `APP_ENV` | `development` | Entorno de ejecución (`production` aplica defaults más restrictivos) |
-| `SYNC_API_KEY` | *(requerida)* | Clave para endpoints de sync |
-| `ALLOW_UNAUTHENTICATED_SYNC` | `false` | Permite sync sin API key solo para desarrollo local explícito |
-| `ENABLE_DOCS` | `true` en dev, `false` en prod | Habilitar `/docs`, `/redoc` y `/openapi.json` |
-| `CORS_ORIGINS` | `*` en dev, vacío en prod | Orígenes CORS separados por coma |
-| `ALLOWED_HOSTS` | vacío | Hosts permitidos separados por coma (localhost se añade siempre) |
-| `TRUSTED_PROXY_IPS` | vacío | IPs de proxy de las que se acepta `X-Forwarded-For` para el rate limiting |
-| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | IPs de las que uvicorn confía en las cabeceras `X-Forwarded-*` |
-| `TIEMPOS_CACHE_TTL_SECONDS` | `60` | TTL de cache fresca para tiempos de llegada |
-| `TIEMPOS_STALE_TTL_SECONDS` | `600` | Tiempo máximo para devolver cache antigua si TUSSAM falla |
-| `TUSSAM_MAX_CONCURRENT_REQUESTS` | `4` | Límite de concurrencia saliente hacia TUSSAM |
-| `TUSSAM_MAX_REQUESTS_PER_MINUTE` | `9` | Peticiones a TUSSAM por minuto, sumando usuarios y sync. TUSSAM bloquea la IP 10 minutos si se superan unas 10 |
-| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `8.0` | Pausa entre peticiones de sincronización a TUSSAM |
-| `SYNC_MIN_COMPLETENESS_RATIO` | `0.8` | Proporción mínima del catálogo actual que un sync debe recuperar para reemplazarlo (protege frente a sincronizaciones en franjas de baja actividad) |
-| `SYNC_ENABLED` | `true` | Activar scheduler semanal |
-| `SYNC_DAY` | `sun` | Día de la semana para sync |
-| `SYNC_HOUR` | `11` | Hora UTC para sync (mediodía, con la red en servicio) |
-| `SYNC_MINUTE` | `0` | Minuto para sync |
-| `LOG_LEVEL` | `INFO` | Nivel de log de la aplicación (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+La API arranca sin configurar nada. Para producción hay que definir al menos `APP_ENV`, `SYNC_API_KEY` y `CORS_ORIGINS`. La tabla completa está en [docs/configuracion.md](docs/configuracion.md).
 
 ---
 
-## Estructura del Proyecto
+## Estructura del proyecto
 
 ```
 TUSSAM/
@@ -441,6 +421,7 @@ TUSSAM/
 │   └── services/
 │       └── tussam.py        # Cliente HTTP para API TUSSAM y Nominatim
 ├── docs/
+│   ├── configuracion.md     # Variables de entorno
 │   ├── API.md               # Documentación completa de la API
 │   └── docker.md            # Guía de despliegue con Docker
 ├── tests/

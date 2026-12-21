@@ -6,6 +6,22 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) y el v
 
 ---
 
+## [2.2.1] - 2026-12-22
+
+Mejora de la documentación. Las respuestas de la API no cambian.
+
+### Cambiado
+
+- **Documentación interactiva** (`/docs` y `/openapi.json`): todas las rutas describen su respuesta y sus errores, todos los campos tienen descripción y los endpoints aparecen agrupados y en castellano. Los generadores de clientes ya obtienen los tipos de `/cercanas`.
+- **`docs/API.md`**: ortografía corregida e índice completo.
+
+### Añadido
+
+- **`docs/configuracion.md`**: única tabla de variables de entorno, con una configuración mínima para producción. Sustituye a las tres copias que se habían ido desfasando.
+- **Pruebas de documentación**: fallan si una ruta, un campo o una variable quedan sin documentar, o si hay enlaces rotos.
+
+---
+
 ## [2.1.1] - 2026-12-22
 
 Renovación de los datos incluidos. No hay cambios en el código ni en el contrato de la API.
