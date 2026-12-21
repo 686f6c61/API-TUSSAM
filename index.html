@@ -34,7 +34,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="styles.css">
-    <title>API TUSSAM · Tiempos de autobús de Sevilla en tiempo real</title>
+    <title>API TUSSAM · Documentación y mapa de autobuses de Sevilla</title>
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -67,7 +67,7 @@
         <span>API TUSSAM</span><mark>REST</mark>
       </a>
       <nav class="site-nav" aria-label="Navegación principal">
-        <a href="#board">En vivo</a>
+        <a href="#board">Ejemplo</a>
         <a href="#flujo">Cómo funciona</a>
         <a href="#endpoints">Endpoints</a>
         <a href="paradas.html">Mapa</a>
@@ -81,10 +81,10 @@
       <section class="hero hero-split" id="top" aria-labelledby="hero-title">
         <div class="page-shell hero-grid">
           <div class="hero-copy">
-            <p class="eyebrow">REST · FastAPI · Sevilla · tiempo real</p>
+            <p class="eyebrow">REST · FastAPI · Sevilla</p>
             <h1 id="hero-title">Una parada.<br><mark>Todos sus tiempos.</mark></h1>
             <p class="hero-lede">
-              La API de TUSSAM es interna, sin CORS y con un rate limit agresivo. Esta API la convierte en un servicio abierto: normaliza coordenadas, cachea tiempos, reintenta con criterio y responde aunque el origen se caiga.
+              Esta API no oficial conecta con TUSSAM cuando la ejecutas. Normaliza coordenadas, guarda tiempos en caché y, si el origen falla, puede servir el último dato disponible. Esta web es la documentación del proyecto y no consulta llegadas en directo.
             </p>
             <div class="install-line" role="group" aria-label="Comando de arranque">
               <code>docker pull ghcr.io/686f6c61/api-tussam:main</code>
@@ -95,7 +95,7 @@
           <aside class="net-panel" aria-label="La red TUSSAM en cifras">
             <div class="net-panel-head">
               <span class="net-dot" aria-hidden="true"></span>
-              <span>Red TUSSAM · en servicio</span>
+              <span>Catálogo incluido en la demo</span>
             </div>
             <dl class="net-stats">
               <div><dt>Paradas</dt><dd>967</dd></div>
@@ -132,17 +132,17 @@
         </div>
       </div>
 
-      <!-- TABLÓN DE LLEGADAS: pieza central, respuesta real de /cercanas -->
+      <!-- TABLÓN DE LLEGADAS: ejemplo con tiempos ficticios -->
       <section class="board-section" id="board" aria-labelledby="board-title">
         <div class="board-head page-shell">
           <div>
-            <p class="eyebrow">GET /cercanas · respuesta real</p>
+            <p class="eyebrow">GET /cercanas · ejemplo simulado</p>
             <h2 id="board-title">El tablón de llegadas, en JSON</h2>
           </div>
-          <p class="board-note">Simulación con datos reales de la red: paradas junto a la Puerta de Carmona.</p>
+          <p class="board-note">Los minutos y las distancias son de ejemplo: no son próximas llegadas. Para planificar un trayecto, consulta <a href="https://www.tussam.es/es">TUSSAM</a>.</p>
         </div>
         <div class="page-shell board-grid">
-          <article class="stop-board" aria-label="Tablón de llegadas de la parada Recaredo">
+          <article class="stop-board" aria-label="Ejemplo de llegadas de la parada Recaredo">
             <header>
               <span class="stop-code">43</span>
               <div>
@@ -151,8 +151,9 @@
               </div>
             </header>
             <ul id="arrivals-43" class="arrivals"></ul>
+            <noscript><p>Activa JavaScript para ver los valores simulados.</p></noscript>
           </article>
-          <article class="stop-board" aria-label="Tablón de llegadas de la parada San Esteban">
+          <article class="stop-board" aria-label="Ejemplo de llegadas de la parada San Esteban">
             <header>
               <span class="stop-code">44</span>
               <div>
@@ -161,6 +162,7 @@
               </div>
             </header>
             <ul id="arrivals-44" class="arrivals"></ul>
+            <noscript><p>Activa JavaScript para ver los valores simulados.</p></noscript>
           </article>
           <article class="board-request">
             <div class="code-toolbar">
@@ -170,7 +172,7 @@
             <pre><code>curl 'http://localhost:8081/cercanas
   ?lat=37.3896&amp;lon=-5.9842
   &amp;radio=300&amp;max_paradas=2'</code></pre>
-            <p>Bounding box + Haversine sobre las 967 paradas, tiempos con cache de 60 segundos y <em>fallback</em> a la última respuesta buena si TUSSAM no contesta.</p>
+            <p>Ejecuta este ejemplo contra tu propia instancia en el puerto <code>8081</code>. La respuesta puede usar caché reciente o el último dato disponible si TUSSAM no responde.</p>
           </article>
         </div>
       </section>
@@ -194,7 +196,7 @@
             <span class="flow-num">02</span>
             <div class="flow-body">
               <strong>Busca la parada</strong>
-              <p>Prefiltra por bounding box y afina con Haversine sobre las 967 paradas cargadas en SQLite, sin salir a la red.</p>
+              <p>Prefiltra por bounding box y afina con Haversine sobre las paradas cargadas en SQLite, sin salir a la red.</p>
             </div>
           </li>
           <li>
@@ -278,7 +280,7 @@
             <li class="ep-row">
               <span class="ep-method get">GET</span>
               <code class="ep-path">/paradas</code>
-              <span class="ep-desc">Las 967 paradas con coordenadas, calle, número y código postal.</span>
+              <span class="ep-desc">Catálogo de paradas con coordenadas, calle, número y código postal.</span>
               <span class="ep-access">público</span>
             </li>
             <li class="ep-row">
@@ -318,10 +320,10 @@
             <h2 id="api-title">Un endpoint. Cualquier cliente.</h2>
           </div>
           <ul class="int-contracts">
-            <li><span>HTTP</span> JSON con <code>curl</code>, apps o cualquier backend</li>
-            <li><span>Web</span> <code>fetch</code> desde el navegador gracias a CORS</li>
-            <li><span>Mapas</span> <code>formato=geojson</code> a Leaflet o MapLibre</li>
-            <li><span>Docker</span> <code>ghcr.io/686f6c61/api-tussam</code> con base de datos precargada</li>
+            <li><span>HTTP</span> <span>JSON con <code>curl</code>, apps o cualquier backend</span></li>
+            <li><span>Web</span> <span><code>fetch</code> desde el navegador gracias a CORS</span></li>
+            <li><span>Mapas</span> <span><code>formato=geojson</code> a Leaflet o MapLibre</span></li>
+            <li><span>Docker</span> <span><code>ghcr.io/686f6c61/api-tussam</code> con base de datos precargada</span></li>
           </ul>
         </div>
         <div class="page-shell code-workbench int-code">

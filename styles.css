@@ -1939,6 +1939,7 @@ a:focus-visible,
 
 .ep-path {
   grid-area: path;
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: 16px;
   font-weight: 500;
@@ -2032,7 +2033,9 @@ a:focus-visible,
 }
 
 .int-contracts li {
-  display: flex;
+  display: grid;
+  grid-template-columns: 66px minmax(0, 1fr);
+  overflow-wrap: anywhere;
   align-items: baseline;
   gap: 12px;
   padding-bottom: 10px;
@@ -2042,7 +2045,6 @@ a:focus-visible,
 }
 
 .int-contracts li span:first-child {
-  flex: 0 0 66px;
   color: var(--accent);
   font-family: var(--font-mono);
   font-size: 12px;
@@ -2108,7 +2110,7 @@ a:focus-visible,
   }
 
   .ep-row {
-    grid-template-columns: auto 1fr;
+    grid-template-columns: auto minmax(0, 1fr);
     grid-template-areas:
       "method path"
       "desc desc"

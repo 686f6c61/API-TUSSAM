@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Mapa de las 967 paradas de autobús de TUSSAM (Sevilla): busca por nombre o calle y filtra por línea o por zona. Datos de la API TUSSAM.">
+    <meta name="description" content="Mapa de las 967 paradas de autobús de TUSSAM (Sevilla): busca por nombre o calle y filtra por línea o por zona. Catálogo estático del proyecto.">
     <meta name="author" content="686f6c61">
     <meta name="robots" content="index, follow">
     <meta name="theme-color" content="#f2f1eb">
@@ -61,9 +61,9 @@
     <main class="map-page">
       <aside class="map-sidebar" aria-label="Búsqueda y filtros de paradas">
         <div class="map-intro">
-          <p class="eyebrow">967 paradas · red TUSSAM</p>
+          <p class="eyebrow">967 paradas · catálogo estático</p>
           <h1>Mapa de paradas</h1>
-          <p>Busca por nombre o calle y filtra por línea o por zona. Los datos son una instantánea de la red servida por la API.</p>
+          <p>Busca por nombre o calle y filtra por línea o por zona. Este mapa usa una copia del catálogo publicada en la web el <time datetime="2026-07-17">17 de julio de 2026</time>. No muestra llegadas ni incidencias en directo y puede no reflejar cambios posteriores de la red. Consulta <a href="https://www.tussam.es/es">TUSSAM</a> para información actualizada.</p>
         </div>
 
         <div class="map-controls">
@@ -75,7 +75,7 @@
           <div class="filter-group">
             <div class="filter-head">
               <span class="filter-label">Líneas</span>
-              <button type="button" id="reset-filters" class="filter-reset">Todas</button>
+              <button type="button" id="reset-filters" class="filter-reset">Borrar filtros</button>
             </div>
             <div class="line-chips" id="line-chips" role="group" aria-label="Filtrar por línea"></div>
           </div>

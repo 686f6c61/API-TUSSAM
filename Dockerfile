@@ -1,31 +1,10 @@
-# Sitio estático de API TUSSAM servido con nginx.
-# Coolify construye esta imagen desde la rama `landing` y la publica en
-# tussam.686f6c61.dev (mismo patrón que el subdominio de Crupier).
-# nginx-unprivileged corre como uid=101 (nginx) y escucha en 8080.
-FROM nginx/nginx-unprivileged:alpine
+# Coolify publica esta web estática desde la rama landing, no la imagen de API de main.
+FROM nginx/nginx-unprivileged:alpine@sha256:7ed6972cf804e680256d3dabe6e60e74eb47ea5ca385e9bb82e49d534cc9d6c5
 
-# La imagen base usa USER nginx; hace falta root para copiar, limpiar y
-# dejar ficheros y config legibles por uid=101.
-USER root
+COPY --chown=101:101 --chmod=444 nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chown=101:101 --chmod=444 index.html paradas.html docs.html styles.css app.js paradas.js paradas.json lineas.json favicon.svg og-tussam.png robots.txt sitemap.xml /usr/share/nginx/html/
 
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY . /usr/share/nginx/html/
-
-# Se excluyen del sitio publicado los ficheros de build y las herramientas de
-# desarrollo (no aportan nada al visitante y no deben servirse).
-RUN rm -f \
-      /usr/share/nginx/html/Dockerfile \
-      /usr/share/nginx/html/.dockerignore \
-      /usr/share/nginx/html/nginx.conf \
-      /usr/share/nginx/html/social-card.html \
-      /usr/share/nginx/html/validate.py \
-      /usr/share/nginx/html/.gitignore \
-    && chmod -R a=rX /usr/share/nginx/html \
-    && chown -R nginx:nginx /usr/share/nginx/html \
-    && chmod a=r /etc/nginx/conf.d/default.conf \
-    && chown nginx:nginx /etc/nginx/conf.d/default.conf
-
-USER nginx
+USER 101:101
 
 EXPOSE 8080
 

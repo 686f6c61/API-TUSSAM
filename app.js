@@ -12,7 +12,7 @@
 
 // ── Ejemplos de código por pestaña ───────────────────────────────────
 // El nombre de fichero se muestra en la barra del bloque; el cuerpo es el
-// contenido que se copia. Se usan datos reales de la red (Puerta de Carmona).
+// contenido que se copia. Los tiempos y las distancias del tablón son ficticios.
 const CODE_SAMPLES = {
   curl: {
     filename: "terminal",
@@ -148,7 +148,7 @@ function bindTabs(selector, dataKey, render) {
 
 /**
  * Renderiza las llegadas de una parada en su lista, con un pequeño retardo
- * escalonado para dar sensación de tablón que se actualiza.
+ * escalonado de entrada. No hace peticiones de llegadas.
  * @param {string} codigo Código de la parada (clave de ARRIVALS).
  */
 function renderArrivals(codigo) {
