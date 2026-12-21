@@ -26,6 +26,21 @@ curl http://localhost:8081/health
 
 La API estará disponible en `http://localhost:8081`. La base de datos incluida (`data/tussam.db`) ya contiene 967 paradas, 49 líneas y 1.756 relaciones.
 
+### Sin clonar el repositorio
+
+La imagen publicada admite amd64 y arm64 e incluye la base de datos:
+
+```bash
+docker run -d --name tussam-api -p 8081:8080 \
+  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  -e SYNC_API_KEY="$SYNC_API_KEY" \
+  -v tussam-data:/app/data \
+  --restart unless-stopped \
+  ghcr.io/686f6c61/api-tussam:latest
+```
+
+Con `--read-only`, el volumen es imprescindible: sin él, SQLite no puede escribir y la API no arranca.
+
 ## Configuración del contenedor
 
 La definición completa está en [`docker-compose.yml`](../docker-compose.yml) y [`Dockerfile`](../Dockerfile). Estas son las decisiones que conviene conocer al desplegar:
@@ -49,11 +64,14 @@ La definición completa está en [`docker-compose.yml`](../docker-compose.yml) y
 | `ENABLE_DOCS` | `true` en dev, `false` en prod | Habilitar `/docs`, `/redoc` y `/openapi.json` |
 | `CORS_ORIGINS` | `*` en dev, vacío en prod | Orígenes CORS separados por coma |
 | `ALLOWED_HOSTS` | vacío | Hosts permitidos separados por coma |
+| `TRUSTED_PROXY_IPS` | vacío | IPs de proxy de las que se acepta `X-Forwarded-For` para el rate limiting |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | IPs de las que uvicorn confía en las cabeceras `X-Forwarded-*` |
 | `TIEMPOS_CACHE_TTL_SECONDS` | `60` | TTL de cache fresca para tiempos de llegada |
 | `TIEMPOS_STALE_TTL_SECONDS` | `600` | Tiempo máximo para devolver cache antigua si TUSSAM falla |
 | `TUSSAM_MAX_CONCURRENT_REQUESTS` | `4` | Límite de concurrencia saliente hacia TUSSAM |
 | `TUSSAM_MAX_REQUESTS_PER_MINUTE` | `9` | Peticiones a TUSSAM por minuto, sumando usuarios y sync. TUSSAM bloquea la IP 10 minutos si se superan unas 10 |
 | `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `8.0` | Pausa entre peticiones de sincronización a TUSSAM |
+| `SYNC_MIN_COMPLETENESS_RATIO` | `0.8` | Proporción mínima del catálogo que un sync debe recuperar para darse por bueno |
 | `SYNC_ENABLED` | `true` | Activar sincronización semanal automática |
 | `SYNC_DAY` | `sun` | Día de la semana (`mon`-`sun`) |
 | `SYNC_HOUR` | `11` | Hora UTC (0-23) |
@@ -106,7 +124,7 @@ curl http://localhost:8081/health
 # Paradas cercanas a Puerta de Carmona
 curl "http://localhost:8081/cercanas?lat=37.3886&lon=-5.9850&max_paradas=2"
 
-# Sincronización manual (requiere API key)
+# Sincronización manual (requiere API key; tarda unos 13 minutos)
 curl -X POST http://localhost:8081/sync/all -H "X-API-Key: $SYNC_API_KEY"
 ```
 
@@ -124,9 +142,17 @@ docker compose down && docker compose up -d
 ## Actualizar a una nueva versión
 
 ```bash
+# Con Compose
 git pull
-docker compose up -d --build
+docker compose build --pull   # actualiza también la imagen base
+docker compose up -d
+
+# Con la imagen publicada: descarga la nueva y recrea el contenedor
+docker pull ghcr.io/686f6c61/api-tussam:latest
+docker rm -f tussam-api   # los datos siguen en el volumen tussam-data
 ```
+
+El volumen conserva tu base de datos: una imagen nueva no reemplaza los datos ya existentes.
 
 ## Troubleshooting
 

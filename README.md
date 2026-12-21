@@ -4,7 +4,7 @@ API REST para obtener horarios y paradas de TUSSAM (Transportes Urbanos de Sevil
 
 [![Licencia: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/Licencia-PolyForm%20Noncommercial%201.0.0-orange.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.109+-teal.svg)](https://fastapi.tiangolo.com/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.168+-teal.svg)](https://fastapi.tiangolo.com/)
 
 ---
 
@@ -12,7 +12,7 @@ API REST para obtener horarios y paradas de TUSSAM (Transportes Urbanos de Sevil
 
 TUSSAM ofrece una API interna en `reddelineas.tussam.es` con las siguientes limitaciones:
 
-- **Rate limit estricto**: bloquea peticiones frecuentes con HTTP 429.
+- **Rate limit muy estricto**: al superar unas 10 peticiones por minuto bloquea la IP durante 10 minutos (HTTP 429).
 - **Sin CORS abierto**: no permite llamadas desde navegadores ni apps.
 - **Formato propietario**: coordenadas multiplicadas por 10⁶, fechas con formato específico.
 - **Sin direcciones**: solo coordenadas GPS, sin calle ni número.
@@ -24,9 +24,17 @@ Esta API actúa como **proxy inteligente** que resuelve esos problemas:
 - **Fallback con cache antigua** si TUSSAM falla temporalmente.
 - **Normalización** de coordenadas (÷ 10⁶ → grados decimales).
 - **Geocodificación inversa** pregrabada: cada parada tiene calle y número.
-- **Reintentos con backoff y `Retry-After`** para manejar los 429 de TUSSAM.
+- **Ritmo de salida acotado** para no provocar el bloqueo de TUSSAM y, si aun así llega, pausa hasta que vence. Los errores puntuales se reintentan con backoff.
 - **CORS abierto** para llamadas desde cualquier cliente.
 - **Endpoint agregado**: una sola llamada devuelve paradas cercanas y tiempos.
+
+### Capacidad: lo que impone el origen
+
+El cupo de TUSSAM se cuenta por IP y lo comparten todos los usuarios de una misma instancia. Conviene tenerlo presente al dimensionar un despliegue, porque ninguna optimización de esta API puede superarlo:
+
+- La API refresca como máximo **9 paradas distintas por minuto**. Las que ya están en cache no cuentan, sin importar cuántos clientes las pidan.
+- Agotado el cupo, se sirve la última respuesta guardada (hasta 10 minutos, marcada con `stale: true`) o, si no la hay, se indica `unavailable`. Nunca se presenta como «no hay buses».
+- Durante la sincronización semanal, que dura unos 13 minutos, quedan libres 1 o 2 peticiones por minuto para los usuarios.
 
 ---
 
@@ -110,7 +118,7 @@ sequenceDiagram
 
 ## Base de Datos
 
-El repositorio incluye `data/tussam.db` con datos precargados (sincronizados el 16 de febrero de 2026). No necesitas ejecutar ningún sync para empezar.
+El repositorio incluye `data/tussam.db` con datos precargados: paradas de febrero de 2026 y líneas de mayo de 2026. No necesitas ejecutar ningún sync para empezar; la red cambia con el tiempo y la sincronización semanal la pone al día.
 
 ### Esquema
 
@@ -214,10 +222,12 @@ La API estará en `http://localhost:8081`. La base de datos con 967 paradas vien
 ```bash
 git clone https://github.com/686f6c61/API-TUSSAM.git
 cd API-TUSSAM
-pip install -e .
+uv sync                       # instala las versiones exactas de uv.lock
 export SYNC_API_KEY=$(openssl rand -hex 32)
-uvicorn app.main:app --port 8080
+uv run uvicorn app.main:app --port 8080
 ```
+
+Requiere [uv](https://docs.astral.sh/uv/). También funciona con `pip install -e .`, aunque entonces las versiones no quedan fijadas.
 
 ---
 
@@ -253,7 +263,10 @@ curl "http://localhost:8081/cercanas?lat=37.3891&lon=-5.9845&max_paradas=2"
           "color": "#008431",
           "tiempo_minutos": 4,
           "destino": "PLAZA DE ARMAS",
-          "distancia_metros": 783
+          "distancia_metros": 783,
+          "vehiculo": 1882,
+          "atributos": [],
+          "sentido": 1
         }
       ]
     }
@@ -272,12 +285,16 @@ curl "http://localhost:8081/cercanas?lat=37.3891&lon=-5.9845&max_paradas=2"
 | GET | `/paradas/cercanas` | No | Paradas cercanas (solo coordenadas) |
 | GET | `/paradas/{codigo}` | No | Una parada específica |
 | GET | `/paradas/{codigo}/tiempos` | No | Tiempos de una parada |
+| GET | `/paradas/{codigo}/lineas` | No | Líneas que pasan por una parada |
 | GET | `/lineas` | No | Todas las líneas |
+| GET | `/lineas/{numero}/paradas` | No | Paradas de una línea, en orden de recorrido |
 | POST | `/sync/paradas` | API Key | Sincronizar paradas |
 | POST | `/sync/lineas` | API Key | Sincronizar líneas |
-| POST | `/sync/all` | API Key | Sincronización completa |
+| POST | `/sync/paradas-lineas` | API Key | Sincronizar qué líneas paran en cada parada |
+| POST | `/sync/direcciones` | API Key | Geocodificar paradas sin dirección |
+| POST | `/sync/all` | API Key | Paradas, líneas y relaciones (unos 13 minutos) |
 
-Para clientes móviles, webs o integraciones, el flujo recomendado es usar `/cercanas` cuando se parte de coordenadas. Si el cliente ya conoce el código de una parada, `/paradas/{codigo}/tiempos` mantiene un contrato estable: cuando TUSSAM no responde, devuelve `200` con `tiempos: []` y `upstream_status: "unavailable"` en lugar de propagar un `503`.
+Para clientes móviles, webs o integraciones, el flujo recomendado es usar `/cercanas` cuando se parte de coordenadas. Si el cliente ya conoce el código de una parada, `/paradas/{codigo}/tiempos` mantiene un contrato estable: cuando TUSSAM no responde, devuelve `200` con `tiempos: []` y `upstream_status: "unavailable"` en lugar de propagar un `503`. Si el código no está en el catálogo, responde `404`.
 
 Para documentación interactiva en desarrollo: `http://localhost:8081/docs` (Swagger UI) o `/redoc`. En producción se puede desactivar con `ENABLE_DOCS=false`.
 
@@ -297,6 +314,7 @@ Para documentación interactiva en desarrollo: `http://localhost:8081/docs` (Swa
 | `bearing_tolerance` | float | 60 | Tolerancia para el filtro de orientación |
 | `tiempo_max` | int | null | Solo buses que lleguen en ≤ X minutos |
 | `lineas` | string | null | Filtrar líneas: "01,C4,21" |
+| `sentido` | int | null | 1 (ida) o 2 (vuelta) |
 | `incluir_mapa` | bool | false | Añadir URL de OpenStreetMap |
 | `formato` | string | "json" | "json" o "geojson" |
 
@@ -319,9 +337,11 @@ Esto devuelve solo las paradas cuya orientación desde el usuario difiere en 45�
 La base de datos incluida ya tiene 967 paradas, 49 líneas y sus relaciones. Si necesitas refrescar los datos:
 
 ```bash
-# Sincronizar paradas y líneas desde la API de TUSSAM
+# Sincronizar paradas, líneas y relaciones desde la API de TUSSAM
 curl -X POST http://localhost:8081/sync/all -H "X-API-Key: $SYNC_API_KEY"
 ```
+
+La petición tarda unos 13 minutos en responder, porque respeta el límite de TUSSAM. Si hay un proxy delante, amplía su tiempo de espera o lánzala desde la propia máquina. Hazlo en horario de servicio: TUSSAM solo lista las líneas activas en ese momento.
 
 ### Geocodificación de direcciones
 

@@ -6,7 +6,7 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) y el v
 
 ---
 
-## [2.1.0] - Sin publicar
+## [2.1.0] - 2026-12-21
 
 Auditoría de seguridad, fiabilidad y cadena de suministro. No hay cambios incompatibles: las diferencias en las respuestas corrigen desviaciones respecto a lo ya documentado en `docs/API.md`.
 
@@ -21,7 +21,7 @@ Auditoría de seguridad, fiabilidad y cadena de suministro. No hay cambios incom
 
 ### Corregido
 
-- **Los syncs no podían completarse**: TUSSAM bloquea la IP 10 minutos al superar unas 10 peticiones por minuto, y el sync hacía unas 200 casi seguidas. Ahora el ritmo de salida está acotado (`TUSSAM_MAX_REQUESTS_PER_MINUTE`), la pausa por defecto pasa de 0,2 a 8 segundos y la red se recorre una sola vez para paradas y relaciones.
+- **Los syncs no podían completarse**: TUSSAM bloquea la IP 10 minutos al superar unas 10 peticiones por minuto, y el sync hacía unas 200 casi seguidas. Con el nuevo ritmo, una sincronización real completa termina en 13 minutos sin bloqueos. Ahora el ritmo de salida está acotado (`TUSSAM_MAX_REQUESTS_PER_MINUTE`), la pausa por defecto pasa de 0,2 a 8 segundos y la red se recorre una sola vez para paradas y relaciones.
 - **El bloqueo de TUSSAM se prolongaba**: `Retry-After: 600` se recortaba a 60 segundos y se reintentaba dentro del bloqueo. Ahora no se consulta hasta que vence; mientras, se sirve la cache antigua o `unavailable`.
 - **Lecturas corruptas durante un sync**: una consulta simultánea podía devolver filas con valores nulos o una red a medio reemplazar.
 - **Transacciones fallidas sin revertir**: la siguiente escritura las confirmaba a medias.
@@ -43,6 +43,7 @@ Auditoría de seguridad, fiabilidad y cadena de suministro. No hay cambios incom
 
 ### Añadido
 
+- Documentación revisada por completo: capacidad real que impone TUSSAM, códigos `409` y `502`, endpoints y variables que faltaban, y el valor `viaje_incompleto` de `atributos`.
 - Etiquetas `latest` y soporte `arm64` en la imagen, y `HEALTHCHECK` incluido en ella.
 
 ---
