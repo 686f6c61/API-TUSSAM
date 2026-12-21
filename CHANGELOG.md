@@ -13,6 +13,7 @@ Auditoría de seguridad, fiabilidad y cadena de suministro. No hay cambios incom
 ### Seguridad
 
 - **Límite por IP eludible tras un proxy**: se tomaba el primer valor de `X-Forwarded-For`, que escribe el propio cliente. Ahora se toma la primera IP desde la derecha que no sea un proxy de confianza.
+- **Cupo compartido**: `/paradas/{codigo}/tiempos` responde `404` a las paradas que no están en el catálogo sin consultar TUSSAM, para que los códigos inventados no agoten las peticiones de todos.
 - **Memoria acotada**: los locks por parada se liberan al dejar de usarse y los cubos de rate limiting respetan su tope también cuando todos están activos.
 - **`X-API-Key` con caracteres no ASCII** devolvía `500`; ahora `403`.
 - **Imagen**: Python 3.14, construcción multietapa sin `pip` ni `setuptools`, código propiedad de root y dependencias instaladas desde `uv.lock` con hashes. Compose añade sistema de solo lectura y elimina capacidades.

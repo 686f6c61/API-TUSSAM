@@ -666,6 +666,10 @@ async def get_tiempos(
     codigo: str = Path(..., pattern=CODIGO_PARADA_PATTERN, description="Código numérico de la parada"),
 ):
     """Obtiene los tiempos de llegada de autobuses a una parada."""
+    # Antes de consultar el origen: TUSSAM admite muy pocas peticiones, compartidas
+    # por todos los clientes, y no deben gastarse en códigos inventados.
+    if not await database.parada_exists(codigo):
+        raise HTTPException(status_code=404, detail="Parada no encontrada")
     try:
         datos = await tussam_service.get_tiempos_parada(codigo)
         return {**datos, "tiempos": datos["tiempos"][:MAX_TIEMPOS_PARADA]}

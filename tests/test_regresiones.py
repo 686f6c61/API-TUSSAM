@@ -252,6 +252,25 @@ async def test_bloqueo_de_cloudflare_detiene_las_consultas(db_with_paradas, clie
     assert len(llamadas) == 1
 
 
+async def test_parada_inexistente_no_consulta_el_origen(db_with_paradas, client, upstream):
+    """Los códigos inventados no deben gastar el cupo compartido."""
+    upstream(lambda req: pytest.fail("no debía consultarse TUSSAM"))
+    assert client.get("/paradas/9999999/tiempos").status_code == 404
+
+
+async def test_respuesta_sin_buses_se_cachea(db_with_paradas, client, upstream):
+    """Una parada sin servicio no debe gastar un turno en cada consulta."""
+    llamadas = []
+
+    def handler(req):
+        llamadas.append(req)
+        return httpx.Response(200, json={"result": []})
+    upstream(handler)
+    for _ in range(3):
+        assert client.get("/paradas/43/tiempos").json()["tiempos"] == []
+    assert len(llamadas) == 1
+
+
 async def test_ritmo_de_salida_acotado(upstream, sin_espera):
     """La novena petición de una ráfaga espera a que se libere la ventana."""
     upstream(lambda req: httpx.Response(200, json={}))

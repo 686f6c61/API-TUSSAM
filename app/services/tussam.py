@@ -689,7 +689,7 @@ class TussamService:
         try:
             max_retries = 1 if stale else 3
             response = await self._get_with_retry(url, max_retries=max_retries)
-            result_data, cacheable = await self._parse_tiempos(response, codigo_parada)
+            result_data = await self._parse_tiempos(response, codigo_parada)
         except httpx.HTTPError:
             if stale:
                 logger.warning(
@@ -700,17 +700,18 @@ class TussamService:
                 return stale
             raise
 
-        if cacheable:
-            try:
-                await db.save_tiempos_cache(codigo_parada, result_data)
-            except sqlite3.Error:
-                # Los tiempos ya se tienen: un disco lleno no debe impedir servirlos.
-                logger.exception("No se pudo cachear la parada %s", codigo_parada)
+        # También se cachea «sin buses»: es una respuesta válida (las ilegibles lanzan
+        # un error) y, sin cache, cada consulta gastaría un turno compartido.
+        try:
+            await db.save_tiempos_cache(codigo_parada, result_data)
+        except sqlite3.Error:
+            # Los tiempos ya se tienen: un disco lleno no debe impedir servirlos.
+            logger.exception("No se pudo cachear la parada %s", codigo_parada)
         return result_data
 
     async def _parse_tiempos(
         self, response: httpx.Response, codigo_parada: str
-    ) -> tuple[dict, bool]:
+    ) -> dict:
         """Convierte la respuesta de TUSSAM al formato público de tiempos.
 
         Args:
@@ -718,7 +719,7 @@ class TussamService:
             codigo_parada: Código de la parada consultada.
 
         Returns:
-            Los tiempos y si merece la pena cachearlos.
+            Los tiempos ordenados, junto con los datos de la parada.
 
         Raises:
             RespuestaInvalidaError: Si el contenido no es interpretable.
@@ -787,7 +788,7 @@ class TussamService:
         # —que situaría la parada en el golfo de Guinea—.
         lat_e6 = posicion.get("latitudE6")
         lon_e6 = posicion.get("longitudE6")
-        result_data = {
+        return {
             "parada": codigo_parada,
             "nombre": parada_info,
             "latitud": lat_e6 / 1000000 if lat_e6 else None,
@@ -796,10 +797,6 @@ class TussamService:
             # de filtrar ocultaría buses. Cada endpoint aplica su propio límite.
             "tiempos": sorted(tiempos, key=lambda x: x["tiempo_minutos"]),
         }
-
-        # Si no hay ni nombre ni tiempos, el payload venía vacío: no se cachea para
-        # no fijar durante un minuto una respuesta falsa «sin buses».
-        return result_data, bool(parada_info or result_data["tiempos"])
 
     def _normalize_tiempos_result(self, result, codigo_parada: str) -> dict:
         """
