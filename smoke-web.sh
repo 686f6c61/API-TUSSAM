@@ -4,7 +4,7 @@ set -euo pipefail
 
 url="${1:?Indica la URL del contenedor}"
 container="${2:?Indica el nombre del contenedor}"
-health=$(curl --fail --silent --show-error --retry 12 --retry-connrefused --retry-delay 1 "$url/healthz")
+health=$(curl --fail --silent --show-error --retry 12 --retry-all-errors --retry-delay 1 --max-time 3 "$url/healthz")
 test "$health" = ok
 test "$(docker exec "$container" id -u)" = 101
 
