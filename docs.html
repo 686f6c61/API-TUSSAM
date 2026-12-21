@@ -83,7 +83,7 @@
 
       <main id="doc-main" class="docs-content">
         <section id="intro">
-          <p class="eyebrow">Documentación · v2.1.1</p>
+          <p class="eyebrow">Documentación · v2.2.1</p>
           <h1 class="docs-h1">API TUSSAM</h1>
           <p class="docs-lede">
             API REST de código abierto para consultar paradas, líneas y tiempos de llegada de los autobuses de TUSSAM (Sevilla) en tiempo real. Actúa como proxy inteligente sobre la API interna de TUSSAM: normaliza los datos, cachea los tiempos, reintenta con criterio ante los errores del origen y expone CORS para poder llamarse desde cualquier cliente.
@@ -409,7 +409,7 @@
           <p>Estado de la API y de la base de datos para Docker, balanceadores y monitorización. No consulta el origen ni consume cuota de rate limiting.</p>
           <div class="code-block">
             <div class="code-block-head"><span>respuesta 200</span></div>
-            <pre><code>{ "status": "ok", "db": "connected", "paradas_en_db": 1038, "version": "2.1.1" }</code></pre>
+            <pre><code>{ "status": "ok", "db": "connected", "paradas_en_db": 1055, "version": "2.2.1" }</code></pre>
           </div>
           <ul class="docs-list">
             <li><code>status: "ok"</code> — operativo con datos.</li>
@@ -429,7 +429,7 @@
           <table class="docs-table">
             <thead><tr><th>Endpoint</th><th>Acción</th></tr></thead>
             <tbody>
-              <tr><td><code>POST /sync/all</code></td><td>Paradas + líneas + relaciones, en orden (~13 min, por el límite del origen).</td></tr>
+              <tr><td><code>POST /sync/all</code></td><td>Paradas + líneas + relaciones, en orden (~15 min, por el límite del origen). Incluye las nocturnas A1 a A8.</td></tr>
               <tr><td><code>POST /sync/paradas</code></td><td>Solo el catálogo de paradas.</td></tr>
               <tr><td><code>POST /sync/lineas</code></td><td>Solo el catálogo de líneas.</td></tr>
               <tr><td><code>POST /sync/paradas-lineas</code></td><td>Solo las relaciones parada-línea.</td></tr>

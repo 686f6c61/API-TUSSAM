@@ -2,7 +2,7 @@
  * API TUSSAM - Mapa de paradas
  * ============================
  *
- * Página estática que pinta las 1.038 paradas de TUSSAM sobre un mapa Leaflet y
+ * Página estática que pinta las 1.055 paradas de TUSSAM sobre un mapa Leaflet y
  * permite buscarlas por nombre o calle y filtrarlas por línea o por zona
  * (código postal). Los datos provienen de dos instantáneas JSON generadas desde
  * la base de datos de la API (paradas.json y lineas.json); no hay backend.
@@ -280,7 +280,7 @@
     mapa = L.map("map", {
       center: SEVILLA,
       zoom: 12,
-      preferCanvas: true, // renderiza los ~1.038 marcadores en canvas (más fluido)
+      preferCanvas: true, // renderiza los ~1.055 marcadores en canvas (más fluido)
     });
 
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
