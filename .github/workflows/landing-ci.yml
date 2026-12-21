@@ -1,0 +1,24 @@
+name: Landing checks
+
+on:
+  pull_request:
+    branches: [landing]
+  push:
+    branches: [landing]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          python3 validate.py
+          node --check app.js
+          node --check paradas.js
+      - run: |
+          docker build --pull -t tussam-landing .
+          docker run -d --name tussam-landing -p 127.0.0.1:18080:8080 tussam-landing
+          bash smoke-web.sh http://127.0.0.1:18080 tussam-landing

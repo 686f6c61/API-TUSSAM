@@ -250,8 +250,9 @@
       aplicarFiltros(true);
     });
 
-    // "Todas": reinicia todos los filtros.
+    // Cancela también una búsqueda pendiente antes de reiniciar todos los filtros.
     document.getElementById("reset-filters").addEventListener("click", () => {
+      window.clearTimeout(debounce);
       estado.filtroLinea = null;
       estado.filtroZona = "";
       estado.consulta = "";
