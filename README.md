@@ -62,7 +62,7 @@ flowchart TB
     end
 
     subgraph Almacenamiento["Persistencia"]
-        SQLite["SQLite (WAL)\n967 paradas\n49 líneas\n1.756 relaciones"]
+        SQLite["SQLite (WAL)\n1.038 paradas\n50 líneas\n2.009 relaciones"]
     end
 
     App --> RL
@@ -92,7 +92,7 @@ sequenceDiagram
     Cliente->>API: GET /cercanas?lat=37.38&lon=-5.99
 
     API->>SQLite: SELECT * FROM paradas
-    SQLite-->>API: 967 paradas
+    SQLite-->>API: 1.038 paradas
 
     Note over API: 1. Bounding box (descarta ~85%)
     Note over API: 2. Haversine (30 restantes)
@@ -118,7 +118,7 @@ sequenceDiagram
 
 ## Base de Datos
 
-El repositorio incluye `data/tussam.db` con datos precargados: paradas de febrero de 2026 y líneas de mayo de 2026. No necesitas ejecutar ningún sync para empezar; la red cambia con el tiempo y la sincronización semanal la pone al día.
+El repositorio incluye `data/tussam.db` con el catálogo completo a 22 de diciembre de 2026 (red de un día laborable). Incluye 29 paradas que en esa fecha no tenían ninguna línea en servicio; se conservan porque pueden deberse a desvíos temporales. No necesitas ejecutar ningún sync para empezar; la red cambia con el tiempo y la sincronización semanal la pone al día.
 
 ### Esquema
 
@@ -166,22 +166,22 @@ erDiagram
 
 | Tabla | Registros | Descripción |
 |-------|-----------|-------------|
-| `paradas` | 967 | Paradas de autobús con dirección geocodificada |
-| `lineas` | 49 | Líneas de TUSSAM con nombre y color |
-| `paradas_lineas` | 1.756 | Relación N:M (qué líneas paran en cada parada) |
+| `paradas` | 1.038 | Paradas de autobús con dirección geocodificada |
+| `lineas` | 50 | Líneas de TUSSAM con nombre y color |
+| `paradas_lineas` | 2.009 | Relación N:M (qué líneas paran en cada parada) |
 | `tiempos_cache` | efímero | Cache de tiempos de llegada (TTL: 1 min) |
 
 ### Cobertura de direcciones
 
 | Campo | Paradas cubiertas | Porcentaje |
 |-------|------------------|------------|
-| `calle` | 967/967 | 100% |
-| `numero` | 795/967 | 82,2% |
-| `codigo_postal` | 967/967 | 100% |
-| `municipio` | 967/967 | 100% |
-| `direccion_completa` | 967/967 | 100% |
+| `calle` | 1.038/1.038 | 100% |
+| `numero` | 812/1.038 | 78,2% |
+| `codigo_postal` | 1.038/1.038 | 100% |
+| `municipio` | 1.038/1.038 | 100% |
+| `direccion_completa` | 1.038/1.038 | 100% |
 
-El 17,8% sin número son paradas en glorietas, puentes, avenidas sin portales o estaciones (ej: «Prado San Sebastián», «Aeropuerto de Sevilla»). Estas tienen `numero = "s/n"`.
+El 21,8% sin número son paradas en glorietas, puentes, avenidas sin portales o estaciones (ej: «Prado San Sebastián», «Aeropuerto de Sevilla»). Estas tienen `numero = "s/n"`.
 
 ---
 
@@ -203,7 +203,7 @@ El volumen con nombre `tussam-data` se inicializa con la base de datos incluida 
 | Etiqueta | Contenido |
 |----------|-----------|
 | `latest` | Última versión publicada (etiqueta de Git `v*`) |
-| `2.1.0`, `2.1` | Versión concreta |
+| `2.1.1`, `2.1` | Versión concreta |
 | `main` | Rama principal, reconstruida cada semana con los parches de seguridad de la imagen base |
 
 ### Con Docker Compose (recomendado para desarrollo)
@@ -215,7 +215,7 @@ export SYNC_API_KEY=$(openssl rand -hex 32)
 docker compose up -d
 ```
 
-La API estará en `http://localhost:8081`. La base de datos con 967 paradas viene incluida en el repositorio y se monta como volumen.
+La API estará en `http://localhost:8081`. La base de datos con 1.038 paradas viene incluida en el repositorio y se monta como volumen.
 
 ### Con Python (desarrollo)
 
@@ -334,7 +334,7 @@ Esto devuelve solo las paradas cuya orientación desde el usuario difiere en 45�
 
 ### Sincronización inicial
 
-La base de datos incluida ya tiene 967 paradas, 49 líneas y sus relaciones. Si necesitas refrescar los datos:
+La base de datos incluida ya tiene 1.038 paradas, 50 líneas y sus relaciones. Si necesitas refrescar los datos:
 
 ```bash
 # Sincronizar paradas, líneas y relaciones desde la API de TUSSAM

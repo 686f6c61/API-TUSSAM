@@ -6,6 +6,23 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) y el v
 
 ---
 
+## [2.1.1] - 2026-12-22
+
+Renovación de los datos incluidos. No hay cambios en el código ni en el contrato de la API.
+
+### Cambiado
+
+- **Catálogo incluido actualizado** a la red de un día laborable: 1.038 paradas (antes 967), 50 líneas (antes 49) y 2.009 relaciones parada-línea (antes 1.756).
+- **Paradas nuevas**: 71, todas con dirección geocodificada. Otras 21 cambian de nombre y 15 de ubicación.
+- **Líneas 60, C5, C6B, CJ, LN y LS**: figuraban sin ninguna parada y ahora incluyen su recorrido. Se añade la línea 38.
+- **29 paradas quedan sin línea en servicio.** Se conservan porque pueden deberse a desvíos temporales.
+
+### Al actualizar
+
+Un volumen existente conserva sus propios datos: la imagen nueva solo aporta el catálogo a los volúmenes vacíos. Para renovar los datos de una instancia en marcha, lanza `POST /sync/all`.
+
+---
+
 ## [2.1.0] - 2026-12-21
 
 Auditoría de seguridad, fiabilidad y cadena de suministro. No hay cambios incompatibles: las diferencias en las respuestas corrigen desviaciones respecto a lo ya documentado en `docs/API.md`.

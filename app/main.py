@@ -6,7 +6,7 @@ Puntos de entrada (endpoints) de la API.
 Expone los servicios de TUSSAM a través de HTTP.
 
 Autor: 686f6c61 (https://github.com/686f6c61)
-Versión: 2.1.0
+Versión: 2.1.1
 Licencia: PolyForm Noncommercial 1.0.0 (uso no comercial)
 """
 
@@ -36,7 +36,7 @@ from app.services.tussam import tussam_service
 
 logger = logging.getLogger("tussam.api")
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 DEFAULT_SYNC_API_KEY = "cambia-esta-clave"
 
 

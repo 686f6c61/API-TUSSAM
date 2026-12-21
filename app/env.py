@@ -10,7 +10,7 @@ Centralizar estos ayudantes en un único módulo evita que sus implementaciones
 (duplicadas antes en varios ficheros) diverjan con el tiempo.
 
 Autor: 686f6c61 (https://github.com/686f6c61)
-Versión: 2.1.0
+Versión: 2.1.1
 Licencia: PolyForm Noncommercial 1.0.0 (uso no comercial)
 """
 
