@@ -8,7 +8,14 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) y el v
 
 ## [2.2.1] - 2026-12-22
 
-Mejora de la documentación. Las respuestas de la API no cambian.
+Incorpora las líneas nocturnas y completa la documentación. El formato de las respuestas no cambia. La 2.2.0 no llegó a publicarse: sus cambios están aquí.
+
+### Líneas nocturnas
+
+- **La sincronización incluye las líneas A1 a A8.** TUSSAM solo las lista, con sus paradas, si se consulta una hora nocturna, así que cada línea se recorre con una fecha en la que circula. La sincronización completa pasa de 13 a unos 15 minutos.
+- **Catálogo incluido ampliado**: 1.055 paradas (17 nuevas), 58 líneas y 2.369 relaciones parada-línea. Los recorridos diurnos no cambian.
+
+Una instancia en marcha recibirá las líneas nocturnas en su siguiente sincronización semanal, o al lanzar `POST /sync/all`.
 
 ### Cambiado
 

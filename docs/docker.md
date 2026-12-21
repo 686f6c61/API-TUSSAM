@@ -21,10 +21,10 @@ docker compose up -d
 
 # Verificar
 curl http://localhost:8081/health
-# {"status":"ok","db":"connected","paradas_en_db":1038,"version":"2.2.0"}
+# {"status":"ok","db":"connected","paradas_en_db":1055,"version":"2.2.1"}
 ```
 
-La API estará disponible en `http://localhost:8081`. La base de datos incluida (`data/tussam.db`) ya contiene 1.038 paradas, 50 líneas y 2.009 relaciones.
+La API estará disponible en `http://localhost:8081`. La base de datos incluida (`data/tussam.db`) ya contiene 1.055 paradas, 58 líneas y 2.369 relaciones.
 
 ### Sin clonar el repositorio
 

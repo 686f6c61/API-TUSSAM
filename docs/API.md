@@ -90,7 +90,7 @@ curl http://localhost:8081/health
 
 El contenedor expone el puerto **8081** (configurable en `docker-compose.yml`).
 
-La base de datos SQLite incluida (`data/tussam.db`) ya contiene 1.038 paradas, 50 líneas y 2.009 relaciones. No es necesario ejecutar sync la primera vez.
+La base de datos SQLite incluida (`data/tussam.db`) ya contiene 1.055 paradas, 58 líneas y 2.369 relaciones. No es necesario ejecutar sync la primera vez.
 
 La configuración completa y las decisiones de seguridad del contenedor están en la [guía de Docker](docker.md).
 
@@ -119,7 +119,7 @@ uv run uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```bash
 # Health check
 curl http://localhost:8080/health
-# {"status":"ok","db":"connected","paradas_en_db":1038,"version":"2.2.0"}
+# {"status":"ok","db":"connected","paradas_en_db":1055,"version":"2.2.1"}
 
 # Paradas cercanas a Puerta de Carmona
 curl "http://localhost:8080/cercanas?lat=37.3886&lon=-5.9850&max_paradas=1"
@@ -397,7 +397,7 @@ curl http://localhost:8080/paradas
 ]
 ```
 
-Ordenadas por `codigo`. Actualmente devuelve 1.038 paradas.
+Ordenadas por `codigo`. Actualmente devuelve 1.055 paradas.
 
 ---
 
@@ -577,7 +577,7 @@ curl http://localhost:8080/lineas
 ]
 ```
 
-Ordenadas por `numero`. Actualmente devuelve 50 líneas.
+Ordenadas por `numero`. Actualmente devuelve 58 líneas.
 
 ---
 
@@ -636,8 +636,8 @@ curl http://localhost:8080/health
 {
   "status": "ok",
   "db": "connected",
-  "paradas_en_db": 1038,
-  "version": "2.2.0"
+  "paradas_en_db": 1055,
+  "version": "2.2.1"
 }
 ```
 
@@ -658,7 +658,7 @@ curl http://localhost:8080/
 ```
 
 ```json
-{"message": "TUSSAM API", "version": "2.2.0", "docs": "/docs"}
+{"message": "TUSSAM API", "version": "2.2.1", "docs": "/docs"}
 ```
 
 ---
@@ -679,9 +679,9 @@ curl -X POST http://localhost:8080/sync/all \
 ```json
 {
   "message": "Sincronizacion completa",
-  "paradas": 1038,
-  "lineas": 50,
-  "paradas_lineas": 2009
+  "paradas": 1055,
+  "lineas": 58,
+  "paradas_lineas": 2369
 }
 ```
 
@@ -698,7 +698,7 @@ curl -X POST http://localhost:8080/sync/paradas -H "X-API-Key: tu-clave"
 ```
 
 ```json
-{"message": "Se sincronizaron 1.038 paradas"}
+{"message": "Se sincronizaron 1.055 paradas"}
 ```
 
 #### `POST /sync/lineas`
@@ -722,7 +722,7 @@ curl -X POST http://localhost:8080/sync/paradas-lineas -H "X-API-Key: tu-clave"
 ```
 
 ```json
-{"message": "Se sincronizaron 2009 relaciones parada-linea"}
+{"message": "Se sincronizaron 2369 relaciones parada-linea"}
 ```
 
 #### `POST /sync/direcciones`
@@ -1104,7 +1104,7 @@ TUSSAM/
 │   └── services/
 │       └── tussam.py         # Cliente API TUSSAM + geocodificación Nominatim
 ├── data/
-│   └── tussam.db             # SQLite con datos precargados (1.038 paradas, 50 líneas)
+│   └── tussam.db             # SQLite con datos precargados (1.055 paradas, 58 líneas)
 ├── tests/
 │   ├── conftest.py           # Fixtures compartidas
 │   ├── test_database.py      # Base de datos

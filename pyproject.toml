@@ -1,6 +1,6 @@
 [project]
 name = "tussam-api"
-version = "2.2.0"
+version = "2.2.1"
 description = "API para horarios y paradas de TUSSAM (Sevilla)"
 readme = "README.md"
 requires-python = ">=3.11"
