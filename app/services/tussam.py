@@ -10,7 +10,7 @@ Gestiona:
 - Sincronización de datos
 
 Autor: 686f6c61 (https://github.com/686f6c61)
-Versión: 2.1.1
+Versión: 2.2.0
 Licencia: PolyForm Noncommercial 1.0.0 (uso no comercial)
 """
 
@@ -22,7 +22,7 @@ import sqlite3
 import time
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo
 
@@ -235,6 +235,28 @@ class TussamService:
             raise RuntimeError("TUSSAM devolvió una respuesta no válida")
         return lineas
 
+    async def _fetch_red_completa(self) -> list[tuple[dict, str]]:
+        """Obtiene las líneas diurnas y nocturnas junto a la fecha con que consultarlas.
+
+        TUSSAM solo lista las líneas que circulan en la fecha pedida, y devuelve sus
+        paradas vacías fuera de ella. Las nocturnas (A1 a A8) se piden para la
+        madrugada siguiente. Una línea presente en ambas usa la fecha actual.
+
+        Returns:
+            Pares ``(línea, fecha)``, con la fecha ya formateada.
+
+        Raises:
+            RuntimeError: Si falla cualquiera de las dos consultas.
+        """
+        madrugada = (datetime.now(TUSSAM_TIMEZONE) + timedelta(days=1)).replace(
+            hour=1, minute=0, second=0
+        )
+        red: dict[str, tuple[dict, str]] = {}
+        for fh in (self._format_datetime(), self._format_datetime(madrugada)):
+            for linea in await self._fetch_lineas_disponibles(fh):
+                red.setdefault(str(linea.get("labelLinea") or ""), (linea, fh))
+        return list(red.values())
+
     async def _fetch_nodos(self, linea_num: int, sentido: int, fh: str) -> list[dict]:
         """Obtiene las paradas de una línea en un sentido, en orden de recorrido.
 
@@ -261,7 +283,7 @@ class TussamService:
         return recorrido if time.monotonic() - obtenido < RECORRIDO_TTL_SECONDS else None
 
     async def _recorrer_red(self) -> RecorridoRed:
-        """Consulta las paradas de todas las líneas (unas 100 peticiones, ~13 min).
+        """Consulta las paradas de todas las líneas (unas 115 peticiones, ~15 min).
 
         Paradas y relaciones se obtienen de las mismas respuestas, así que un
         recorrido sin fallos se reutiliza en las siguientes fases del sync.
@@ -272,13 +294,12 @@ class TussamService:
         if recorrido := self._recorrido_vigente():
             return recorrido
 
-        fh = self._format_datetime()
-        lineas = await self._fetch_lineas_disponibles(fh)
-        logger.info("Recorriendo %d líneas de TUSSAM", len(lineas))
+        red = await self._fetch_red_completa()
+        logger.info("Recorriendo %d líneas de TUSSAM", len(red))
 
         nodos: list[tuple[str, int, list[dict]]] = []
         fallos = 0
-        for linea in lineas:
+        for linea, fh in red:
             linea_num = linea.get("linea")
             label = str(linea.get("labelLinea") or "")
             if not linea_num or not label:
@@ -293,7 +314,7 @@ class TussamService:
                     fallos += 1
                     logger.warning("Error en nodos de línea %s sentido %d: %s", label, sentido, e)
 
-        recorrido = RecorridoRed(lineas, nodos, fallos)
+        recorrido = RecorridoRed([linea for linea, _ in red], nodos, fallos)
         if not fallos:
             self._recorrido = (time.monotonic(), recorrido)
         return recorrido
@@ -464,7 +485,7 @@ class TussamService:
         recorrido = self._recorrido_vigente()
         result = (
             recorrido.lineas if recorrido
-            else await self._fetch_lineas_disponibles(self._format_datetime())
+            else [linea for linea, _ in await self._fetch_red_completa()]
         )
 
         lineas = []

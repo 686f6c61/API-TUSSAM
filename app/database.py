@@ -11,7 +11,7 @@ Gestión de SQLite para almacenar:
 Usa una conexión persistente en modo WAL para mejor rendimiento en lecturas concurrentes.
 
 Autor: 686f6c61 (https://github.com/686f6c61)
-Versión: 2.1.1
+Versión: 2.2.0
 Licencia: PolyForm Noncommercial 1.0.0 (uso no comercial)
 """
 

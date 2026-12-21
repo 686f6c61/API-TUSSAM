@@ -34,7 +34,7 @@ El cupo de TUSSAM se cuenta por IP y lo comparten todos los usuarios de una mism
 
 - La API refresca como máximo **9 paradas distintas por minuto**. Las que ya están en cache no cuentan, sin importar cuántos clientes las pidan.
 - Agotado el cupo, se sirve la última respuesta guardada (hasta 10 minutos, marcada con `stale: true`) o, si no la hay, se indica `unavailable`. Nunca se presenta como «no hay buses».
-- Durante la sincronización semanal, que dura unos 13 minutos, quedan libres 1 o 2 peticiones por minuto para los usuarios.
+- Durante la sincronización semanal, que dura unos 15 minutos, quedan libres 1 o 2 peticiones por minuto para los usuarios.
 
 ---
 
@@ -203,7 +203,7 @@ El volumen con nombre `tussam-data` se inicializa con la base de datos incluida 
 | Etiqueta | Contenido |
 |----------|-----------|
 | `latest` | Última versión publicada (etiqueta de Git `v*`) |
-| `2.1.1`, `2.1` | Versión concreta |
+| `2.2.0`, `2.2` | Versión concreta |
 | `main` | Rama principal, reconstruida cada semana con los parches de seguridad de la imagen base |
 
 ### Con Docker Compose (recomendado para desarrollo)
@@ -292,7 +292,7 @@ curl "http://localhost:8081/cercanas?lat=37.3891&lon=-5.9845&max_paradas=2"
 | POST | `/sync/lineas` | API Key | Sincronizar líneas |
 | POST | `/sync/paradas-lineas` | API Key | Sincronizar qué líneas paran en cada parada |
 | POST | `/sync/direcciones` | API Key | Geocodificar paradas sin dirección |
-| POST | `/sync/all` | API Key | Paradas, líneas y relaciones (unos 13 minutos) |
+| POST | `/sync/all` | API Key | Paradas, líneas y relaciones (unos 15 minutos) |
 
 Para clientes móviles, webs o integraciones, el flujo recomendado es usar `/cercanas` cuando se parte de coordenadas. Si el cliente ya conoce el código de una parada, `/paradas/{codigo}/tiempos` mantiene un contrato estable: cuando TUSSAM no responde, devuelve `200` con `tiempos: []` y `upstream_status: "unavailable"` en lugar de propagar un `503`. Si el código no está en el catálogo, responde `404`.
 
@@ -341,7 +341,7 @@ La base de datos incluida ya tiene 1.038 paradas, 50 líneas y sus relaciones. S
 curl -X POST http://localhost:8081/sync/all -H "X-API-Key: $SYNC_API_KEY"
 ```
 
-La petición tarda unos 13 minutos en responder, porque respeta el límite de TUSSAM. Si hay un proxy delante, amplía su tiempo de espera o lánzala desde la propia máquina. Hazlo en horario de servicio: TUSSAM solo lista las líneas activas en ese momento.
+La petición tarda unos 15 minutos en responder, porque respeta el límite de TUSSAM. Si hay un proxy delante, amplía su tiempo de espera o lánzala desde la propia máquina. Hazlo en horario de servicio: TUSSAM solo lista las líneas activas en ese momento. Las nocturnas (A1 a A8) se consultan aparte y se incluyen siempre.
 
 ### Geocodificación de direcciones
 

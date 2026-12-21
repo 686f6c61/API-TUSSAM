@@ -8,6 +8,7 @@ Cada caso reproduce un defecto confirmado en la 2.0.0. El origen se simula con
 import asyncio
 import gc
 import sqlite3
+from datetime import datetime
 
 import httpx
 import pytest
@@ -308,7 +309,31 @@ async def test_sync_all_recorre_la_red_una_sola_vez(db_ready, client, upstream, 
     assert r.json() == {
         "message": "Sincronización completa", "paradas": 1, "lineas": 2, "paradas_lineas": 2,
     }
-    assert len(llamadas) == 5  # Lista de líneas + 2 líneas x 2 sentidos.
+    assert len(llamadas) == 6  # Líneas de día y de noche + 2 líneas x 2 sentidos.
+
+
+async def test_sync_incluye_las_lineas_nocturnas(db_ready, upstream, monkeypatch, sin_espera):
+    """Las nocturnas solo tienen paradas si se consultan en su horario."""
+    def handler(req):
+        de_noche = "T01:00:00" in req.url.path
+        if "/lineas/" in req.url.path:
+            lineas = [{"linea": 29, "labelLinea": "29"}]
+            lineas.append({"linea": 101, "labelLinea": "A1"} if de_noche else {"linea": 1, "labelLinea": "01"})
+            return httpx.Response(200, json={"result": {"lineasDisponibles": lineas}})
+        es_nocturna = "/nodosLinea/101/" in req.url.path
+        nodo = {"codigo": 43, "posicion": {"latitudE6": 37389663, "longitudE6": -5984265}}
+        return httpx.Response(200, json={"result": [nodo] if es_nocturna == de_noche else []})
+    upstream(handler)
+    # Se fija el «ahora» para que la prueba no dependa de la hora a la que se ejecute.
+    original = tussam_service._format_datetime
+    monkeypatch.setattr(
+        tussam_service, "_format_datetime",
+        lambda dt=None: original(dt or datetime(2026, 12, 22, 12)),
+    )
+    assert await tussam_service.sync_paradas_from_api() == 1
+    assert await tussam_service.sync_lineas_from_api() == 3
+    await tussam_service.sync_paradas_lineas_from_api()
+    assert await database.get_lineas_de_parada("43") == ["01", "29", "A1"]
 
 
 # ── Contrato documentado ─────────────────────────────────────────────

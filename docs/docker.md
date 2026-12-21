@@ -21,7 +21,7 @@ docker compose up -d
 
 # Verificar
 curl http://localhost:8081/health
-# {"status":"ok","db":"connected","paradas_en_db":1038,"version":"2.1.1"}
+# {"status":"ok","db":"connected","paradas_en_db":1038,"version":"2.2.0"}
 ```
 
 La API estará disponible en `http://localhost:8081`. La base de datos incluida (`data/tussam.db`) ya contiene 1.038 paradas, 50 líneas y 2.009 relaciones.
@@ -124,7 +124,7 @@ curl http://localhost:8081/health
 # Paradas cercanas a Puerta de Carmona
 curl "http://localhost:8081/cercanas?lat=37.3886&lon=-5.9850&max_paradas=2"
 
-# Sincronización manual (requiere API key; tarda unos 13 minutos)
+# Sincronización manual (requiere API key; tarda unos 15 minutos)
 curl -X POST http://localhost:8081/sync/all -H "X-API-Key: $SYNC_API_KEY"
 ```
 

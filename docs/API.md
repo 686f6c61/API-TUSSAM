@@ -116,7 +116,7 @@ uv run uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```bash
 # Health check
 curl http://localhost:8080/health
-# {"status":"ok","db":"connected","paradas_en_db":1038,"version":"2.1.1"}
+# {"status":"ok","db":"connected","paradas_en_db":1038,"version":"2.2.0"}
 
 # Paradas cercanas a Puerta de Carmona
 curl "http://localhost:8080/cercanas?lat=37.3886&lon=-5.9850&max_paradas=1"
@@ -634,7 +634,7 @@ curl http://localhost:8080/health
   "status": "ok",
   "db": "connected",
   "paradas_en_db": 1038,
-  "version": "2.1.1"
+  "version": "2.2.0"
 }
 ```
 
@@ -655,7 +655,7 @@ curl http://localhost:8080/
 ```
 
 ```json
-{"message": "TUSSAM API", "version": "2.1.1", "docs": "/docs"}
+{"message": "TUSSAM API", "version": "2.2.0", "docs": "/docs"}
 ```
 
 ---
@@ -684,7 +684,7 @@ curl -X POST http://localhost:8080/sync/all \
 
 Si falla alguna fase, responde `200` con `message: "Sincronización parcial"` y el motivo en la clave correspondiente. Si fallan todas, responde `502` con los motivos en `detail`.
 
-La sincronización completa hace unas 100 peticiones y tarda alrededor de 13 minutos, porque TUSSAM bloquea la IP durante 10 minutos si se superan unas 10 peticiones por minuto. Ajusta el tiempo de espera del cliente y del proxy. Si la IP ya está bloqueada, responde `502` e indica cuántos segundos faltan.
+La sincronización completa hace unas 115 peticiones y tarda alrededor de 15 minutos, porque TUSSAM bloquea la IP durante 10 minutos si se superan unas 10 peticiones por minuto. Ajusta el tiempo de espera del cliente y del proxy. Si la IP ya está bloqueada, responde `502` e indica cuántos segundos faltan.
 
 #### `POST /sync/paradas`
 
@@ -979,7 +979,7 @@ lineas = httpx.get(f"{BASE}/paradas/889/lineas", headers=HEADERS).json()
 print(f"Parada 889: lineas {', '.join(lineas)}")
 
 # Sync (requiere API key)
-# Tarda unos 13 minutos: sin ampliar el timeout, httpx corta a los 5 segundos
+# Tarda unos 15 minutos: sin ampliar el timeout, httpx corta a los 5 segundos
 r = httpx.post(f"{BASE}/sync/all", headers={"X-API-Key": "tu-clave"}, timeout=1800)
 print(r.json())
 ```
@@ -1083,12 +1083,12 @@ La API incluye un scheduler integrado (APScheduler) que sincroniza datos automat
 
 El scheduler ejecuta automaticamente:
 
-1. Sync de paradas desde la API de TUSSAM
+1. Sync de paradas desde la API de TUSSAM, con las lineas activas en ese momento y las nocturnas (A1 a A8) de la madrugada siguiente
 2. Sync de lineas
 3. Sync de relaciones parada-linea
 4. Geocodificacion de paradas nuevas (Nominatim)
 
-Las fases 1 a 3 comparten un unico recorrido de la red (unas 100 peticiones, 13 minutos). Si la fase 1 (paradas) falla, se aborta todo el sync. Las fases 2-4 son independientes: si una falla, las demas continuan.
+Las fases 1 a 3 comparten un unico recorrido de la red (unas 115 peticiones, 15 minutos). Si la fase 1 (paradas) falla, se aborta todo el sync. Las fases 2-4 son independientes: si una falla, las demas continuan.
 
 Para desactivar: `SYNC_ENABLED=false`.
 
