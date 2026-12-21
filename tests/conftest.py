@@ -15,6 +15,10 @@ async def _use_tmp_db(tmp_path, monkeypatch):
     if database._db is not None:
         await database._db.close()
     database._db = None
+    # Estado del cliente de TUSSAM que no debe pasar de un test a otro.
+    tussam_service._turnos.clear()
+    tussam_service._bloqueado_hasta = 0.0
+    tussam_service._recorrido = None
     # Los locks perezosos se ligan al event loop en su primer uso; cada test
     # tiene su propio bucle, así que hay que descartarlos para no arrastrar uno
     # vinculado a un loop ya cerrado (lock de escritura de la DB y lock de sync

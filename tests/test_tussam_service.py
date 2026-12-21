@@ -345,6 +345,7 @@ async def test_get_with_retry_success(service):
     """Primera petición exitosa no reintenta."""
     mock_response = MagicMock()
     mock_response.status_code = 200
+    mock_response.headers = {}
     mock_response.raise_for_status = MagicMock()
 
     with patch.object(service.client, "get", new_callable=AsyncMock) as mock_get:
@@ -459,6 +460,7 @@ async def test_sync_paradas_lineas_aborta_si_parcial(service, db_with_relations)
     que generaría muchas menos relaciones que las ya almacenadas.
     """
     service.sync_min_completeness_ratio = 0.8
+    service.sync_request_delay_seconds = 0
     respuesta = MagicMock()
     respuesta.status_code = 200
     respuesta.headers = {}

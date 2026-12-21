@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app import database, main, scheduler
-from app.services.tussam import tussam_service
+from app.services.tussam import OrigenLimitadoError, tussam_service
 
 SYNC_KEY = "clave-de-prueba"
 
@@ -33,6 +33,17 @@ def upstream(monkeypatch):
         transport = httpx.MockTransport(handler)
         monkeypatch.setattr(tussam_service, "client", httpx.AsyncClient(transport=transport))
     return install
+
+
+@pytest.fixture
+def sin_espera(monkeypatch):
+    """Sustituye las pausas por un registro de su duración."""
+    pausas = []
+
+    async def _sleep(seconds):
+        pausas.append(seconds)
+    monkeypatch.setattr("app.services.tussam.asyncio.sleep", _sleep)
+    return pausas
 
 
 def _limited_client(monkeypatch, ip_limit=3):
@@ -104,8 +115,9 @@ def test_429_incluye_cabeceras_cors(client, monkeypatch):
     assert "Retry-After" in r.headers["access-control-expose-headers"]
 
 
-async def test_locks_por_parada_se_liberan(db_ready, upstream):
+async def test_locks_por_parada_se_liberan(db_ready, upstream, monkeypatch):
     """Recorrer códigos inventados no debe acumular locks."""
+    monkeypatch.setattr("app.services.tussam.TUSSAM_WINDOW_SECONDS", 0)
     upstream(lambda req: httpx.Response(200, json={"result": []}))
     for i in range(20):
         await tussam_service.get_tiempos_parada(str(9_000_000 + i))
@@ -159,7 +171,7 @@ async def test_primera_carga_parcial_se_aborta(db_ready, upstream, monkeypatch):
     monkeypatch.setattr(tussam_service, "sync_request_delay_seconds", 0)
     def handler(req):
         if "/lineas/" in req.url.path:
-            return httpx.Response(200, json={"result": {"lineasDisponibles": [{"linea": 1}]}})
+            return httpx.Response(200, json={"result": {"lineasDisponibles": [{"linea": 1, "labelLinea": "01"}]}})
         if "/nodosLinea/1/1/" in req.url.path:
             return httpx.Response(200, json={"result": [
                 {"codigo": 43, "posicion": {"latitudE6": 37389663, "longitudE6": -5984265}},
@@ -223,6 +235,61 @@ async def test_fallo_de_cache_no_impide_responder(db_with_paradas, client, upstr
     monkeypatch.setattr(database, "save_tiempos_cache", _lleno)
     upstream(_tiempos)
     assert len(client.get("/paradas/43/tiempos").json()["tiempos"]) == 10
+
+
+# ── Ritmo de consultas a TUSSAM ──────────────────────────────────────
+
+async def test_bloqueo_de_cloudflare_detiene_las_consultas(db_with_paradas, client, upstream):
+    """Tras un Retry-After de 10 minutos no se vuelve a llamar al origen."""
+    llamadas = []
+
+    def handler(req):
+        llamadas.append(req.url.path)
+        return httpx.Response(429, headers={"Retry-After": "600"})
+    upstream(handler)
+    for codigo in ("43", "44", "252"):
+        assert client.get(f"/paradas/{codigo}/tiempos").json()["upstream_status"] == "unavailable"
+    assert len(llamadas) == 1
+
+
+async def test_ritmo_de_salida_acotado(upstream, sin_espera):
+    """La novena petición de una ráfaga espera a que se libere la ventana."""
+    upstream(lambda req: httpx.Response(200, json={}))
+    for _ in range(tussam_service.max_requests_per_window):
+        await tussam_service._get_with_retry("https://origen/")
+    assert sin_espera == []
+    await tussam_service._get_with_retry("https://origen/")
+    assert len(sin_espera) == 1 and 9 < sin_espera[0] <= 10
+
+
+async def test_exceso_de_consultas_no_deja_al_usuario_colgado(upstream, sin_espera):
+    """Con la cola llena se responde enseguida en vez de acumular esperas."""
+    upstream(lambda req: httpx.Response(200, json={}))
+    for _ in range(2 * tussam_service.max_requests_per_window):
+        await tussam_service._get_with_retry("https://origen/")
+    with pytest.raises(OrigenLimitadoError):
+        await tussam_service._get_with_retry("https://origen/")
+
+
+async def test_sync_all_recorre_la_red_una_sola_vez(db_ready, client, upstream, monkeypatch, sin_espera):
+    """Las tres fases comparten las respuestas; una línea vacía no las aborta."""
+    monkeypatch.setenv("SYNC_API_KEY", SYNC_KEY)
+    llamadas = []
+
+    def handler(req):
+        llamadas.append(req.url.path)
+        if "/lineas/" in req.url.path:
+            return httpx.Response(200, json={"result": {"lineasDisponibles": [
+                {"linea": 1, "labelLinea": "01"}, {"linea": 60, "labelLinea": "60"},
+            ]}})
+        nodos = [{"codigo": 43, "posicion": {"latitudE6": 37389663, "longitudE6": -5984265}}]
+        return httpx.Response(200, json={"result": nodos if "/nodosLinea/1/" in req.url.path else []})
+    upstream(handler)
+    r = client.post("/sync/all", headers={"X-API-Key": SYNC_KEY})
+    assert r.json() == {
+        "message": "Sincronización completa", "paradas": 1, "lineas": 2, "paradas_lineas": 2,
+    }
+    assert len(llamadas) == 5  # Lista de líneas + 2 líneas x 2 sentidos.
 
 
 # ── Contrato documentado ─────────────────────────────────────────────

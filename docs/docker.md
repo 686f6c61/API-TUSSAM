@@ -52,7 +52,8 @@ La definición completa está en [`docker-compose.yml`](../docker-compose.yml) y
 | `TIEMPOS_CACHE_TTL_SECONDS` | `60` | TTL de cache fresca para tiempos de llegada |
 | `TIEMPOS_STALE_TTL_SECONDS` | `600` | Tiempo máximo para devolver cache antigua si TUSSAM falla |
 | `TUSSAM_MAX_CONCURRENT_REQUESTS` | `4` | Límite de concurrencia saliente hacia TUSSAM |
-| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `0.2` | Pausa entre peticiones de sincronización a TUSSAM |
+| `TUSSAM_MAX_REQUESTS_PER_WINDOW` | `8` | Peticiones a TUSSAM cada 10 segundos, sumando usuarios y sync. TUSSAM bloquea la IP 10 minutos si se superan unas 10 |
+| `TUSSAM_SYNC_REQUEST_DELAY_SECONDS` | `2.0` | Pausa entre peticiones de sincronización a TUSSAM |
 | `SYNC_ENABLED` | `true` | Activar sincronización semanal automática |
 | `SYNC_DAY` | `sun` | Día de la semana (`mon`-`sun`) |
 | `SYNC_HOUR` | `11` | Hora UTC (0-23) |
