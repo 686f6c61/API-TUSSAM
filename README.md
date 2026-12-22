@@ -420,6 +420,8 @@ TUSSAM/
 │   ├── scheduler.py          # Scheduler semanal con APScheduler
 │   └── services/
 │       └── tussam.py        # Cliente HTTP para API TUSSAM y Nominatim
+├── scripts/
+│   └── build_wiki.py        # Genera la wiki de GitHub desde la documentación
 ├── docs/
 │   ├── configuracion.md     # Variables de entorno
 │   ├── API.md               # Documentación completa de la API

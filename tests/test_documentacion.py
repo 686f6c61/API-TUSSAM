@@ -5,6 +5,7 @@ Si falla al añadir una ruta, un campo o una variable de entorno, falta document
 """
 
 import re
+import runpy
 from pathlib import Path
 
 import pytest
@@ -72,6 +73,13 @@ def test_los_enlaces_entre_documentos_existen():
             if not destino.exists() or (ancla and ancla not in _anclas(destino)):
                 rotos.append(f"{documento.name}: {enlace}")
     assert rotos == []
+
+
+def test_la_wiki_se_genera_sin_perder_secciones():
+    """El generador falla si hay secciones sin página o enlaces rotos."""
+    paginas = runpy.run_path(str(RAIZ / "scripts/build_wiki.py"))["build"]()
+    assert {"Home", "_Sidebar", "_Footer", "Referencia-de-endpoints"} <= set(paginas)
+    assert all(texto.count("```") % 2 == 0 for texto in paginas.values())
 
 
 def _anclas(documento: Path) -> set[str]:
